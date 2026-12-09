@@ -1,4 +1,4 @@
-name: Migration audit targeted WebKit
+name: Migration audit targeted WebKit R1
 on:
   push:
     branches: [migration-audit]
