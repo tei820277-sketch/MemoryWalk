@@ -1,0 +1,49 @@
+name: Migration audit targeted WebKit
+on:
+  push:
+    branches: [migration-audit]
+    paths: ['.github/workflows/migration-audit.yml']
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm install --no-save --package-lock=false playwright@1.51.1
+      - run: npx playwright install --with-deps webkit
+      - run: |
+          node --input-type=module <<'JS'
+          import {webkit} from 'playwright';
+          import {createServer} from 'node:http';
+          import {readFileSync,mkdtempSync,rmSync} from 'node:fs';
+          import {tmpdir} from 'node:os';
+          import {join} from 'node:path';
+          import assert from 'node:assert/strict';
+          const html=readFileSync('migration-audit.html');
+          const server=createServer((req,res)=>{res.setHeader('Content-Type','text/html; charset=utf-8');res.end(html)});
+          await new Promise(r=>server.listen(0,'127.0.0.1',r));
+          const profile=mkdtempSync(join(tmpdir(),'mw-audit-'));
+          const ctx=await webkit.launchPersistentContext(profile);
+          try{
+            const p=await ctx.newPage();await p.goto('http://127.0.0.1:'+server.address().port);
+            await p.evaluate(async()=>{
+              window.seed=async(name,stores,rows)=>{const db=await new Promise((resolve,reject)=>{const q=indexedDB.open(name,1);q.onupgradeneeded=()=>stores.forEach(s=>q.result.createObjectStore(s,{keyPath:'id'}));q.onsuccess=()=>resolve(q.result);q.onerror=()=>reject(q.error)});await new Promise((resolve,reject)=>{const tx=db.transaction(stores,'readwrite');for(const [s,v] of rows)tx.objectStore(s).put(v);tx.oncomplete=resolve;tx.onabort=()=>reject(tx.error)});db.close()};
+              const trip={start:1,end:2,points:[{t:1},{t:2}]};localStorage.setItem('mw-v1',JSON.stringify([trip]));
+              window.m={id:'a',trip:key(trip),t:1,name:'a.jpg',position:null};
+              await seed('mw-media-v1',['photos'],[['photos',{...m,blob:new Blob(['original'])}]]);
+            });
+            const audit=async()=>{await p.locator('#go').click();await p.waitForFunction(()=>!document.getElementById('go').disabled);return p.locator('#out').innerText()};
+            const before=await p.evaluate(async()=>({gps:localStorage.getItem('mw-v1'),dbs:(await indexedDB.databases()).map(x=>x.name).sort(),hash:await (async()=>{const d=await openExisting('mw-media-v1');try{return await hash((await read(d,'photos','get','a')).blob)}finally{d.close()}})()}));
+            let result=await audit();assert.match(result,/舊版原始照片：1；新版原始照片：0/);assert.match(result,/僅舊版：1/);assert.match(result,/稽核完成/);console.log('PASS A01 legacy read');
+            const after=await p.evaluate(async()=>({gps:localStorage.getItem('mw-v1'),dbs:(await indexedDB.databases()).map(x=>x.name).sort(),hash:await (async()=>{const d=await openExisting('mw-media-v1');try{return await hash((await read(d,'photos','get','a')).blob)}finally{d.close()}})()}));
+            assert.deepEqual(after,before);assert(!after.dbs.includes('mw-media-v2'));console.log('PASS A02 absent database not created');
+            await p.evaluate(()=>seed('mw-media-v2',['originals','metadata'],[['originals',{id:'a',blob:new Blob(['different'])}],['metadata',m]]));
+            const snapshot=()=>p.evaluate(async()=>{const a=await openExisting('mw-media-v1'),b=await openExisting('mw-media-v2');try{return {gps:localStorage.getItem('mw-v1'),old:await hash((await read(a,'photos','get','a')).blob),modern:await hash((await read(b,'originals','get','a')).blob),meta:await read(b,'metadata','get','a'),oldKeys:await read(a,'photos','getAllKeys'),newKeys:await read(b,'originals','getAllKeys')}}finally{a.close();b.close()}});
+            const pre=await snapshot();result=await audit();assert.match(result,/衝突：1/);assert.match(result,/稽核完成/);console.log('PASS A03 conflict detected');assert.deepEqual(await snapshot(),pre);console.log('PASS A04 source unchanged');
+          }finally{await ctx.close();server.close();rmSync(profile,{recursive:true,force:true})}
+          JS
