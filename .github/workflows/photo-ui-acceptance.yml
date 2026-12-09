@@ -32,7 +32,7 @@ jobs:
           try{
             const page=await ctx.newPage(),errors=[];
             page.on('pageerror',e=>errors.push(e.message));
-            await page.route('**/*',r=>r.request().url().startsWith('http://127.0.0.1:')?r.continue():r.abort());
+            await page.route('**/*',r=>(/^(blob:|data:|http:\/\/127\.0\.0\.1:)/.test(r.request().url()))?r.continue():r.abort());
             const trip={start:1760000000000,end:1760000060000,mode:'未分類',points:[{lat:25,lon:121,t:1760000000000},{lat:25.001,lon:121,t:1760000060000}],pauseIntervals:[]};
             await page.addInitScript(t=>{if(!localStorage.getItem('mw-v1'))localStorage.setItem('mw-v1',JSON.stringify([t]))},trip);
             await page.goto('http://127.0.0.1:'+server.address().port);
@@ -49,8 +49,14 @@ jobs:
             await waitText('#indexStatus','已遷移一張');
             await page.locator('#indexStep').click();
             await waitText('#gallery','照片 1 張');
+            console.log('PREVIEW_PROBE',JSON.stringify(await page.evaluate(async()=>{
+              const result={};
+              let url;
+              try{const m=await getOriginal('legacy-a');result.originalSize=m.blob.size;const thumb=await boundedThumbnail(m.blob);result.thumbnailSize=thumb.size;url=URL.createObjectURL(thumb);result.urlCreated=!!url;const img=new Image();img.src=url;await img.decode();result.decodedWidth=img.naturalWidth}catch(e){result.error=e.name+': '+e.message}finally{if(url)URL.revokeObjectURL(url)}
+              return result;
+            })));
             await page.getByRole('button',{name:'查看照片',exact:true}).click();
-            await page.waitForFunction(()=>{const i=document.querySelector('#gallery img');return i?.complete&&i.naturalWidth>0});
+            try{await page.waitForFunction(()=>{const i=document.querySelector('#gallery img');return i?.complete&&i.naturalWidth>0})}catch(e){console.log('PREVIEW_FAILURE',JSON.stringify(await page.evaluate(()=>{const i=document.querySelector('#gallery img');return {gallery:document.querySelector('#gallery').innerText,image:i?{complete:i.complete,width:i.naturalWidth,src:i.src}:null}})));throw e}
             await page.getByRole('button',{name:'旅行日誌',exact:true}).click();
             await page.getByRole('button',{name:'查看旅行時間軸與照片'}).click();
             await waitText('#records','照片 · 人工補正位置');
