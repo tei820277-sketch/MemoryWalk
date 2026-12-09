@@ -1,0 +1,76 @@
+name: PHOTO-V2 minimal UI acceptance
+on:
+  push:
+    branches: [photo-v2-architecture]
+    paths: ['.github/workflows/photo-ui-acceptance.yml']
+permissions:
+  contents: read
+jobs:
+  webkit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm install --no-save --package-lock=false playwright@1.51.1
+      - run: npx playwright install --with-deps webkit
+      - name: Actual page UI and source drift
+        run: |
+          node --input-type=module <<'JS'
+          import {readFileSync,mkdtempSync,rmSync} from 'node:fs';
+          import {tmpdir} from 'node:os';
+          import {join} from 'node:path';
+          import {createServer} from 'node:http';
+          import {webkit} from 'playwright';
+          const html=readFileSync('photo-v2.html','utf8');
+          const server=createServer((req,res)=>{res.setHeader('Content-Type','text/html');res.end(html)});
+          await new Promise(r=>server.listen(0,'127.0.0.1',r));
+          const profile=mkdtempSync(join(tmpdir(),'mw-ui-'));
+          const ctx=await webkit.launchPersistentContext(profile);
+          try{
+            const page=await ctx.newPage(),errors=[];
+            page.on('pageerror',e=>errors.push(e.message));
+            await page.route('**/*',r=>r.request().url().startsWith('http://127.0.0.1:')?r.continue():r.abort());
+            const trip={start:1760000000000,end:1760000060000,mode:'未分類',points:[{lat:25,lon:121,t:1760000000000},{lat:25.001,lon:121,t:1760000060000}],pauseIntervals:[]};
+            await page.addInitScript(t=>{if(!localStorage.getItem('mw-v1'))localStorage.setItem('mw-v1',JSON.stringify([t]))},trip);
+            await page.goto('http://127.0.0.1:'+server.address().port);
+            await page.evaluate(async()=>{
+              const c=document.createElement('canvas');c.width=640;c.height=480;c.getContext('2d').fillRect(0,0,640,480);
+              const blob=await new Promise(r=>c.toBlob(r,'image/png'));
+              await transact(await legacyDb(),['photos'],'readwrite',tx=>tx.objectStore('photos').add({id:'legacy-a',trip:sessionKey(history[0]),t:history[0].start,name:'legacy-a.png',blob,position:{lat:25,lon:121,method:'manual'}}));
+            });
+            page.on('dialog',d=>d.accept());
+            const waitText=async(sel,t)=>page.waitForFunction(([s,t])=>document.querySelector(s)?.textContent.includes(t),[sel,t]);
+            await page.getByRole('button',{name:'攝影',exact:true}).click();
+            await waitText('#gallery','尚未建立索引');
+            await page.locator('#indexStep').click();
+            await waitText('#indexStatus','已遷移一張');
+            await page.locator('#indexStep').click();
+            await waitText('#gallery','照片 1 張');
+            await page.getByRole('button',{name:'查看照片',exact:true}).click();
+            await page.waitForFunction(()=>{const i=document.querySelector('#gallery img');return i?.complete&&i.naturalWidth>0});
+            await page.getByRole('button',{name:'旅行日誌',exact:true}).click();
+            await page.getByRole('button',{name:'查看旅行時間軸與照片'}).click();
+            await waitText('#records','照片 · 人工補正位置');
+            await page.getByRole('button',{name:'足跡',exact:true}).click();
+            await page.getByRole('button',{name:'攝影',exact:true}).click();
+            await waitText('#gallery','照片 1 張');
+            await page.reload();
+            await page.getByRole('button',{name:'攝影',exact:true}).click();
+            await waitText('#gallery','照片 1 張');
+            await page.evaluate(async()=>{
+              const db=await legacyDb(),key=sessionKey(history[0]),m=await transact(db,['photos'],'readonly',tx=>tx.objectStore('photos').get('legacy-a'));
+              await transact(db,['photos'],'readwrite',tx=>tx.objectStore('photos').add({...m,id:'legacy-b'}));
+              let blocked=false;try{await mediaIndex(key)}catch(e){blocked=e.message==='SOURCE_CHANGED'}
+              if(!blocked||(await legacyKeys(key)).length!==2)throw Error('source drift protection');
+            });
+            await page.getByRole('button',{name:'旅行日誌',exact:true}).click();
+            await page.getByRole('button',{name:'查看旅行時間軸與照片'}).click();
+            await waitText('#records','舊版照片來源已異動');
+            if(await page.evaluate(()=>JSON.stringify(JSON.parse(localStorage.getItem('mw-v1'))))!==JSON.stringify([trip]))throw Error('GPS changed');
+            if(errors.length)throw Error(errors.join('; '));
+            console.log('PASS actual UI migration, preview, timeline, tabs, reload, source drift, GPS unchanged');
+          }finally{await ctx.close();server.close();rmSync(profile,{recursive:true,force:true})}
+          JS
