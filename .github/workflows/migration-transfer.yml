@@ -1,0 +1,50 @@
+name: Migration transfer targeted acceptance
+on:
+  push:
+    branches: [migration-transfer]
+    paths: ['.github/workflows/migration-transfer.yml']
+permissions:
+  contents: read
+jobs:
+  acceptance:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm install --no-save --package-lock=false playwright@1.51.1
+      - run: npx playwright install --with-deps webkit
+      - run: |
+          node --input-type=module <<'JS'
+          import {webkit} from 'playwright';
+          import {createServer} from 'node:http';
+          import {readFileSync,mkdtempSync,rmSync} from 'node:fs';
+          import {tmpdir} from 'node:os';
+          import {join} from 'node:path';
+          import assert from 'node:assert/strict';
+          const html=readFileSync('migration-transfer.html');
+          const server=createServer((req,res)=>{res.setHeader('Content-Type','text/html; charset=utf-8');res.end(html)});
+          await new Promise(r=>server.listen(0,'127.0.0.1',r));
+          const profile=mkdtempSync(join(tmpdir(),'mw-transfer-'));
+          const ctx=await webkit.launchPersistentContext(profile);
+          try{
+            const port=server.address().port, source=await ctx.newPage(), target=await ctx.newPage();
+            await source.goto('http://127.0.0.1:'+port);await target.goto('http://localhost:'+port);
+            const fixture=await source.evaluate(async()=>{
+              const h=Array.from({length:3},(_,i)=>({start:i*10000+1,end:i*10000+9000,points:Array.from({length:[111,705,164][i]},(_,j)=>({t:i*10000+j+1,lat:25+j/100000,lon:121}))}));
+              const gps=JSON.stringify(h);localStorage.setItem('mw-v1',gps);
+              const db=await new Promise((resolve,reject)=>{const q=indexedDB.open('mw-media-v1',1);q.onupgradeneeded=()=>q.result.createObjectStore('photos',{keyPath:'id'}).createIndex('trip','trip');q.onsuccess=()=>resolve(q.result);q.onerror=()=>reject(q.error)});
+              await new Promise((resolve,reject)=>{const t=db.transaction('photos','readwrite');for(let i=0;i<4;i++)t.objectStore('photos').add({id:'photo'+i,trip:key(h[2]),t:h[2].start+i,name:i+'.jpg',position:{lat:25,lon:121,method:'manual'},blob:new Blob(['original-'+i],{type:'image/jpeg'})});t.oncomplete=resolve;t.onabort=()=>reject(t.error)});db.close();
+              return {gps,raw:await backup()};
+            });
+            const data=await source.evaluate(raw=>validate(raw),fixture.raw);assert.equal(data.p.photos.length,4);assert.equal(data.h.length,3);assert.equal(data.h.reduce((n,s)=>n+s.points.length,0),980);console.log('PASS M01 backup');
+            const restored=await target.evaluate(raw=>restore(raw),fixture.raw);assert.deepEqual(restored,{trips:3,points:980,photos:4});assert.equal(await target.evaluate(()=>localStorage.getItem('mw-v1')),fixture.gps);console.log('PASS M02 GPS');
+            const verify=()=>target.evaluate(async raw=>{const {p}=await validate(raw),db=await openExisting('mw-media-v2');try{const rows=[];for(const x of p.photos){const m=await read(db,'metadata','get',x.meta.id),o=await read(db,'originals','get',x.meta.id);rows.push({meta:m,hash:await hash(o.blob),type:o.blob.type})}return {rows,count:await read(db,'originals','count')}}finally{db.close()}},fixture.raw);
+            const expected={rows:data.p.photos.map(x=>({meta:x.meta,hash:x.hash,type:x.type})),count:4};assert.deepEqual(await verify(),expected);console.log('PASS M03 originals and metadata');
+            await target.evaluate(raw=>restore(raw),fixture.raw);assert.deepEqual(await verify(),expected);console.log('PASS M04 repeat');
+            await target.evaluate(()=>localStorage.removeItem('mw-v1'));await target.reload();await target.evaluate(raw=>restore(raw),fixture.raw);assert.equal(await target.evaluate(()=>localStorage.getItem('mw-v1')),fixture.gps);assert.deepEqual(await verify(),expected);console.log('PASS M05 resume after media commit');
+            await assert.rejects(target.evaluate(raw=>restore(raw+'x'),fixture.raw));await target.evaluate(()=>localStorage.setItem('mw-v1','[{"different":true}]'));await assert.rejects(target.evaluate(raw=>restore(raw),fixture.raw),/TARGET_GPS_CONFLICT/);assert.equal(await target.evaluate(()=>localStorage.getItem('mw-v1')),'[{"different":true}]');assert.deepEqual(await verify(),expected);assert.equal(await source.evaluate(()=>localStorage.getItem('mw-v1')),fixture.gps);assert.equal(await source.evaluate(()=>backup()),fixture.raw);console.log('PASS M06 reject invalid and conflicting backup');
+          }finally{await ctx.close();server.close();rmSync(profile,{recursive:true,force:true})}
+          JS
