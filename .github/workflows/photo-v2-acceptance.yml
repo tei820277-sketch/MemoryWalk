@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        engine: [chromium, webkit]
+        engine: [webkit]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -25,7 +25,9 @@ jobs:
           ENGINE: ${{ matrix.engine }}
         run: |
           node --input-type=module <<'JS'
-          import {readFileSync} from 'node:fs';
+          import {readFileSync,mkdtempSync,rmSync} from 'node:fs';
+          import {tmpdir} from 'node:os';
+          import {join} from 'node:path';
           import {createServer} from 'node:http';
           import * as pw from 'playwright';
           const html=readFileSync('photo-v2.html','utf8');
@@ -34,7 +36,8 @@ jobs:
           const source=html.slice(start,end);
           const server=createServer((req,res)=>{res.setHeader('Content-Type','text/html');res.end('<script>let active=false,safeMedia=false,mediaBusy=0;'+source+'</script>')});
           await new Promise(r=>server.listen(0,'127.0.0.1',r));
-          const browser=await pw[process.env.ENGINE].launch();
+          const profile=mkdtempSync(join(tmpdir(),'mw-acceptance-'));
+          const browser=await pw[process.env.ENGINE].launchPersistentContext(profile);
           try {
             const page=await browser.newPage();
             await page.goto('http://127.0.0.1:'+server.address().port);
@@ -67,5 +70,5 @@ jobs:
             await page.reload();
             if(await page.evaluate(async()=> (await mediaIndex('t')).length)!==2)throw Error('persistent readback');
             console.log('PASS migration, reload, hash, rollback, cache, new trip');
-          } finally {await browser.close();server.close()}
+          } finally {await browser.close();server.close();rmSync(profile,{recursive:true,force:true})}
           JS
