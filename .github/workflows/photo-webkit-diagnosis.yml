@@ -1,0 +1,64 @@
+name: WebKit Blob targeted diagnosis
+on:
+  push:
+    branches: [photo-v2-architecture]
+    paths: ['.github/workflows/photo-webkit-diagnosis.yml']
+permissions:
+  contents: read
+jobs:
+  diagnosis:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm install --no-save --package-lock=false playwright@1.51.1
+      - run: npx playwright install --with-deps webkit
+      - name: D01-D06
+        run: |
+          node --input-type=module <<'JS'
+          import {webkit} from 'playwright';
+          import {createServer} from 'node:http';
+          import {mkdtemp,rm} from 'node:fs/promises';
+          import {tmpdir} from 'node:os';
+          import {join} from 'node:path';
+          const server=createServer((q,r)=>{r.setHeader('Content-Type','text/html');r.end('<html>diagnosis</html>')});
+          await new Promise(r=>server.listen(0,'127.0.0.1',r));
+          const url='http://127.0.0.1:'+server.address().port;
+          const dir=await mkdtemp(join(tmpdir(),'mw-webkit-'));
+          async function probe(page,mode){
+            await page.goto(url);
+            const result=await page.evaluate(async()=>{
+              const out={};
+              const run=async(id,fn)=>{try{await fn();out[id]={status:'PASS'}}catch(e){out[id]={status:'FAIL',error:e.name+': '+e.message}}};
+              const skip=(id)=>out[id]={status:'BLOCKED',reason:'D01 or D02 prerequisite'};
+              const open=name=>new Promise((res,rej)=>{const q=indexedDB.open(name,1);q.onupgradeneeded=()=>q.result.createObjectStore('photos');q.onsuccess=()=>res(q.result);q.onerror=()=>rej(q.error)});
+              const op=(db,mode,fn)=>new Promise((res,rej)=>{const tx=db.transaction('photos',mode);const q=fn(tx.objectStore('photos'));tx.oncomplete=()=>res(q.result);tx.onabort=()=>rej(tx.error||Error('abort'))});
+              const put=(db,key,value)=>op(db,'readwrite',s=>s.put(value,key));
+              const get=(db,key)=>op(db,'readonly',s=>s.get(key));
+              const hash=async bytes=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes))).join(',');
+              const a=await open('diag-a'),b=await open('diag-b');
+              const c=document.createElement('canvas');c.width=640;c.height=480;c.getContext('2d').fillRect(0,0,640,480);
+              const blob=await new Promise(r=>c.toBlob(r,'image/png'));const bytes=await blob.arrayBuffer();const expected=await hash(bytes);
+              let copy;
+              await run('D01',async()=>{await put(a,'original',{blob})});
+              if(out.D01.status==='PASS')await run('D02',async()=>{copy=(await get(a,'original')).blob;if(await hash(await copy.arrayBuffer())!==expected)throw Error('hash mismatch')});else skip('D02');
+              if(out.D02.status==='PASS')await run('D03',async()=>{await put(b,'cross',{blob:copy});if(await hash(await (await get(b,'cross')).blob.arrayBuffer())!==expected)throw Error('hash mismatch')});else skip('D03');
+              await run('D04',async()=>{await put(b,'fresh',{blob:new Blob([copy?await copy.arrayBuffer():bytes],{type:blob.type})});if(await hash(await (await get(b,'fresh')).blob.arrayBuffer())!==expected)throw Error('hash mismatch')});
+              await run('D05',async()=>{await put(b,'buffer',{bytes,type:blob.type});if(await hash((await get(b,'buffer')).bytes)!==expected)throw Error('hash mismatch')});
+              a.close();b.close();return out;
+            });
+            console.log(mode,JSON.stringify(result));return result;
+          }
+          try{
+            const browser=await webkit.launch();
+            let ephemeral;
+            try{ephemeral=await probe(await browser.newPage(),'EPHEMERAL')}finally{await browser.close()}
+            const context=await webkit.launchPersistentContext(dir);
+            let persistent;
+            try{persistent=await probe(await context.newPage(),'PERSISTENT')}finally{await context.close()}
+            console.log('D06 comparison',JSON.stringify({ephemeral,persistent}));
+          }finally{server.close();await rm(dir,{recursive:true,force:true})}
+          JS
