@@ -1,0 +1,43 @@
+name: Native ASC authorization
+on:
+  push:
+    branches: [native-v2-p0]
+    paths: ['.github/workflows/native-asc-check.yml']
+permissions: {}
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Verify MemoryWalk app access
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_PRIVATE_KEY: ${{ secrets.ASC_PRIVATE_KEY }}
+        run: |
+          python3 - <<'PY'
+          import os, json, time, base64, subprocess, tempfile, urllib.request, urllib.error
+          def enc(b): return base64.urlsafe_b64encode(b).rstrip(b'=')
+          def obj(o): return enc(json.dumps(o,separators=(',',':')).encode())
+          assert all(os.environ.get(k) for k in ('ASC_KEY_ID','ASC_ISSUER_ID','ASC_PRIVATE_KEY')), 'Missing secret'
+          now=int(time.time())
+          msg=obj({'alg':'ES256','kid':os.environ['ASC_KEY_ID'],'typ':'JWT'})+b'.'+obj({'iss':os.environ['ASC_ISSUER_ID'],'iat':now,'exp':now+300,'aud':'appstoreconnect-v1'})
+          with tempfile.TemporaryDirectory() as d:
+              p=d+'/key.pem'
+              fd=os.open(p,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
+              with os.fdopen(fd,'w') as f: f.write(os.environ['ASC_PRIVATE_KEY'])
+              sig=subprocess.run(['openssl','dgst','-sha256','-sign',p],input=msg,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,check=True).stdout
+          assert sig[0]==48 and sig[2]==2
+          n=sig[3]; r=sig[4:4+n]; j=4+n
+          assert sig[j]==2
+          s=sig[j+2:j+2+sig[j+1]]
+          raw=int.from_bytes(r,'big').to_bytes(32,'big')+int.from_bytes(s,'big').to_bytes(32,'big')
+          token=(msg+b'.'+enc(raw)).decode()
+          req=urllib.request.Request('https://api.appstoreconnect.apple.com/v1/apps?filter%5BbundleId%5D=com.memorywalk.native',headers={'Authorization':'Bearer '+token})
+          try:
+              with urllib.request.urlopen(req,timeout=30) as response: data=json.load(response)
+          except urllib.error.HTTPError as e:
+              raise SystemExit('Apple API HTTP '+str(e.code))
+          assert len(data['data'])==1 and data['data'][0]['attributes']['bundleId']=='com.memorywalk.native','App not uniquely found'
+          print('PASS API authentication and MemoryWalk app readback')
+          PY
