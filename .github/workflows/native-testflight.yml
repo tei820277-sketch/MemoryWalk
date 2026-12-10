@@ -62,13 +62,21 @@ jobs:
           codesign -dv --verbose=4 "$app" 2>&1 | grep -Fx 'TeamIdentifier=AVSD5FH2VX'
           echo 'PASS signed IPA and bundle/team verification'
           python3 - "$app" <<'PY'
-          import plistlib, pathlib, struct, sys
+          import plistlib, pathlib, subprocess, sys
           app=pathlib.Path(sys.argv[1])
           p=plistlib.loads((app/'Info.plist').read_bytes())
           for key,size in [('CFBundleIcons',120),('CFBundleIcons~ipad',152)]:
               icon=p[key]['CFBundlePrimaryIcon']
               assert icon['CFBundleIconName']=='AppIcon'
-              assert any(f.read_bytes()[16:24]==struct.pack('>II',size,size) for f in app.glob('*.png'))
+              names=icon['CFBundleIconFiles']
+              candidates=[f for f in app.glob('*.png') if any(f.stem==n or f.stem.startswith(n+'@') or f.stem.startswith(n+'~') for n in names)]
+              matched=False
+              for f in candidates:
+                  output=subprocess.check_output(['/usr/bin/sips','-g','pixelWidth','-g','pixelHeight',str(f)],text=True)
+                  dimensions={line.strip().split(':',1)[0]:line.strip().split(':',1)[1].strip() for line in output.splitlines() if line.strip().startswith(('pixelWidth:','pixelHeight:'))}
+                  print(f'{key}: {f.name} {dimensions}',flush=True)
+                  matched |= dimensions.get('pixelWidth')==str(size) and dimensions.get('pixelHeight')==str(size)
+              assert matched, f'{key}: missing declared {size}x{size} icon'
           assert len(p['UISupportedInterfaceOrientations~ipad'])==4
           assert 'location' in p['UIBackgroundModes']
           print('PASS packaged icon, orientation and background mode')
