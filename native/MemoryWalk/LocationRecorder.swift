@@ -1,0 +1,129 @@
+import Foundation
+import CoreLocation
+import Combine
+import SQLite3
+
+struct RecorderError: Error { let message: String }
+
+final class TripStore {
+    private var db: OpaquePointer?
+    init() throws {
+        let dir = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+        guard sqlite3_open(dir.appendingPathComponent("memorywalk-native.sqlite").path, &db) == SQLITE_OK else { sqlite3_close(db); throw RecorderError(message: "Database open failed") }
+        do {
+            try execute("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS trips(id TEXT PRIMARY KEY,start REAL NOT NULL,end REAL); CREATE UNIQUE INDEX IF NOT EXISTS one_active ON trips((1)) WHERE end IS NULL; CREATE TABLE IF NOT EXISTS fixes(trip TEXT NOT NULL,t REAL NOT NULL,lat REAL NOT NULL,lon REAL NOT NULL,accuracy REAL NOT NULL,gap INTEGER NOT NULL,PRIMARY KEY(trip,t));")
+        } catch { sqlite3_close(db); db = nil; throw error }
+    }
+    deinit { sqlite3_close(db) }
+    private func execute(_ sql: String) throws {
+        guard sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK else { throw RecorderError(message: String(cString: sqlite3_errmsg(db))) }
+    }
+    private func statement(_ sql: String, _ body: (OpaquePointer?) throws -> Void) throws {
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { throw RecorderError(message: "Prepare failed") }
+        defer { sqlite3_finalize(stmt) }
+        try body(stmt)
+    }
+    private func bind(_ s: OpaquePointer?, _ index: Int32, _ value: String) {
+        sqlite3_bind_text(s,index,value,-1,unsafeBitCast(-1,to:sqlite3_destructor_type.self))
+    }
+    private func done(_ s: OpaquePointer?) throws {
+        guard sqlite3_step(s) == SQLITE_DONE else { throw RecorderError(message: String(cString: sqlite3_errmsg(db))) }
+    }
+    func active() throws -> (String, Double)? {
+        var result: (String,Double)?
+        try statement("SELECT id,start FROM trips WHERE end IS NULL") { s in
+            let code = sqlite3_step(s)
+            if code == SQLITE_ROW, let id = sqlite3_column_text(s,0) { result = (String(cString:id),sqlite3_column_double(s,1)) }
+            else if code != SQLITE_DONE { throw RecorderError(message:"Active trip read failed") }
+        }
+        return result
+    }
+    func begin(_ id: String, _ time: Double) throws {
+        try statement("INSERT INTO trips(id,start) VALUES(?,?)") { s in bind(s,1,id); sqlite3_bind_double(s,2,time); try done(s) }
+    }
+    func finish(_ id: String, _ time: Double) throws {
+        try statement("UPDATE trips SET end=? WHERE id=? AND end IS NULL") { s in sqlite3_bind_double(s,1,time); bind(s,2,id); try done(s) }
+    }
+    func last(_ id: String) throws -> Double? {
+        var result: Double?
+        try statement("SELECT MAX(t) FROM fixes WHERE trip=?") { s in
+            bind(s,1,id)
+            guard sqlite3_step(s) == SQLITE_ROW else { throw RecorderError(message:"Last fix read failed") }
+            if sqlite3_column_type(s,0) != SQLITE_NULL { result = sqlite3_column_double(s,0) }
+        }
+        return result
+    }
+    func append(_ id: String, _ fix: CLLocation, gap: Bool) throws {
+        try statement("INSERT INTO fixes(trip,t,lat,lon,accuracy,gap) VALUES(?,?,?,?,?,?)") { s in
+            bind(s,1,id); sqlite3_bind_double(s,2,fix.timestamp.timeIntervalSince1970)
+            sqlite3_bind_double(s,3,fix.coordinate.latitude); sqlite3_bind_double(s,4,fix.coordinate.longitude)
+            sqlite3_bind_double(s,5,fix.horizontalAccuracy); sqlite3_bind_int(s,6,gap ? 1 : 0); try done(s)
+        }
+    }
+}
+
+@MainActor final class LocationRecorder: NSObject, ObservableObject, CLLocationManagerDelegate {
+    @Published private(set) var activeID: String?
+    @Published private(set) var status = "Ready"
+    @Published private(set) var lastFix: Date?
+    private let manager = CLLocationManager()
+    private var store: TripStore?
+    private var started: Double = 0
+    private var last: Double?
+    private var interrupted = false
+    override init() {
+        super.init()
+        manager.delegate = self
+        manager.desiredAccuracy = kCLLocationAccuracyBest
+        manager.distanceFilter = kCLDistanceFilterNone
+        manager.pausesLocationUpdatesAutomatically = false
+        manager.activityType = .other
+        do {
+            let db = try TripStore(); store = db
+            if let (id,time) = try db.active() {
+                activeID = id; started = time; last = try db.last(id)
+                lastFix = last.map { Date(timeIntervalSince1970:$0) }
+                interrupted = true; status = "Recovered trip; resume required"
+            }
+        } catch { status = "Storage error: \(error)" }
+    }
+    func requestPermission() { manager.requestWhenInUseAuthorization() }
+    func requestAlwaysPermission() { manager.requestAlwaysAuthorization() }
+    private var authorized: Bool { manager.authorizationStatus == .authorizedAlways || manager.authorizationStatus == .authorizedWhenInUse }
+    func startOrResume() {
+        guard authorized, let store else { status = "Location permission or storage unavailable"; return }
+        do {
+            if activeID == nil {
+                let id = UUID().uuidString; let now = Date().timeIntervalSince1970
+                try store.begin(id,now); activeID = id; started = now; last = nil; lastFix = nil; interrupted = false
+            }
+            manager.allowsBackgroundLocationUpdates = true
+            manager.showsBackgroundLocationIndicator = true
+            manager.startUpdatingLocation(); status = "Recording"
+        } catch { status = "Start failed: \(error)" }
+    }
+    func stop() {
+        manager.stopUpdatingLocation()
+        guard let id = activeID, let store else { return }
+        do { try store.finish(id,Date().timeIntervalSince1970); activeID = nil; status = "Saved" }
+        catch { interrupted = true; status = "Save failed; trip retained: \(error)" }
+    }
+    func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
+        if !authorized && activeID != nil { manager.stopUpdatingLocation(); interrupted = true; status = "Location permission unavailable" }
+    }
+    func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
+        interrupted = true; status = "Location interrupted: \(error.localizedDescription)"
+    }
+    func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
+        guard let id = activeID, let store else { return }
+        for fix in locations.sorted(by: { $0.timestamp < $1.timestamp }) {
+            let t = fix.timestamp.timeIntervalSince1970
+            guard t >= started, t > (last ?? -.infinity), fix.horizontalAccuracy >= 0, CLLocationCoordinate2DIsValid(fix.coordinate) else { continue }
+            do {
+                try store.append(id,fix,gap: interrupted || (last.map { t - $0 > 15 } ?? false))
+                last = t; lastFix = fix.timestamp; interrupted = false; status = "Recording"
+            } catch { manager.stopUpdatingLocation(); interrupted = true; status = "Storage failed; recording suspended: \(error)"; break }
+        }
+    }
+}
