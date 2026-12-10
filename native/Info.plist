@@ -12,4 +12,6 @@
 <key>NSLocationWhenInUseUsageDescription</key><string>記錄您主動開始的旅行足跡。</string>
 <key>NSLocationAlwaysAndWhenInUseUsageDescription</key><string>在鎖屏或使用其他 App 時持續記錄您主動開始的旅程。</string>
 <key>UIBackgroundModes</key><array><string>location</string></array>
+<key>UISupportedInterfaceOrientations</key><array><string>UIInterfaceOrientationPortrait</string><string>UIInterfaceOrientationPortraitUpsideDown</string><string>UIInterfaceOrientationLandscapeLeft</string><string>UIInterfaceOrientationLandscapeRight</string></array>
+<key>UISupportedInterfaceOrientations~ipad</key><array><string>UIInterfaceOrientationPortrait</string><string>UIInterfaceOrientationPortraitUpsideDown</string><string>UIInterfaceOrientationLandscapeLeft</string><string>UIInterfaceOrientationLandscapeRight</string></array>
 </dict></plist>
