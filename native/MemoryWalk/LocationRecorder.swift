@@ -5,6 +5,26 @@ import SQLite3
 
 struct RecorderError: Error { let message: String }
 
+struct RecordedFix: Codable {
+    let t: Double
+    let lat: Double
+    let lon: Double
+    let accuracy: Double
+    let gap: Bool
+}
+struct RecordedTrip: Codable, Identifiable {
+    let id: String
+    let start: Double
+    let end: Double?
+    let points: [RecordedFix]
+    var distance: Double {
+        zip(points, points.dropFirst()).reduce(0) { sum, pair in
+            let (a,b) = pair
+            return sum + (b.gap ? 0 : CLLocation(latitude:a.lat,longitude:a.lon).distance(from:CLLocation(latitude:b.lat,longitude:b.lon)))
+        }
+    }
+}
+
 final class TripStore {
     private var db: OpaquePointer?
     init() throws {
@@ -54,6 +74,30 @@ final class TripStore {
         }
         return result
     }
+    func trips() throws -> [RecordedTrip] {
+        var rows: [(String,Double,Double?)] = []
+        try statement("SELECT id,start,end FROM trips ORDER BY start DESC") { s in
+            while true {
+                let code = sqlite3_step(s)
+                if code == SQLITE_DONE { break }
+                guard code == SQLITE_ROW, let id = sqlite3_column_text(s,0) else { throw RecorderError(message:"Trip read failed") }
+                rows.append((String(cString:id),sqlite3_column_double(s,1),sqlite3_column_type(s,2) == SQLITE_NULL ? nil : sqlite3_column_double(s,2)))
+            }
+        }
+        return try rows.map { row in
+            var points: [RecordedFix] = []
+            try statement("SELECT t,lat,lon,accuracy,gap FROM fixes WHERE trip=? ORDER BY t") { s in
+                bind(s,1,row.0)
+                while true {
+                    let code = sqlite3_step(s)
+                    if code == SQLITE_DONE { break }
+                    guard code == SQLITE_ROW else { throw RecorderError(message:"Fix read failed") }
+                    points.append(RecordedFix(t:sqlite3_column_double(s,0),lat:sqlite3_column_double(s,1),lon:sqlite3_column_double(s,2),accuracy:sqlite3_column_double(s,3),gap:sqlite3_column_int(s,4) != 0))
+                }
+            }
+            return RecordedTrip(id:row.0,start:row.1,end:row.2,points:points)
+        }
+    }
     func append(_ id: String, _ fix: CLLocation, gap: Bool) throws {
         try statement("INSERT INTO fixes(trip,t,lat,lon,accuracy,gap) VALUES(?,?,?,?,?,?)") { s in
             bind(s,1,id); sqlite3_bind_double(s,2,fix.timestamp.timeIntervalSince1970)
@@ -67,6 +111,24 @@ final class TripStore {
     @Published private(set) var activeID: String?
     @Published private(set) var status = "Ready"
     @Published private(set) var lastFix: Date?
+    @Published private(set) var trips: [RecordedTrip] = []
+    @Published private(set) var readError: String?
+    @Published private(set) var permission = "未知"
+    func refresh() {
+        do {
+            guard let store else { throw RecorderError(message:"Storage unavailable") }
+            trips = try store.trips()
+            readError = nil
+        } catch { readError = "資料讀取失敗：\(error)" }
+    }
+    private func updatePermission() {
+        switch manager.authorizationStatus {
+        case .authorizedAlways: permission = "永遠允許"
+        case .authorizedWhenInUse: permission = "使用期間"
+        case .denied, .restricted: permission = "未允許"
+        default: permission = "尚未設定"
+        }
+    }
     private let manager = CLLocationManager()
     private var store: TripStore?
     private var started: Double = 0
@@ -87,6 +149,7 @@ final class TripStore {
                 interrupted = true; status = "Recovered trip; resume required"
             }
         } catch { status = "Storage error: \(error)" }
+        updatePermission(); refresh()
     }
     func requestPermission() { manager.requestWhenInUseAuthorization() }
     func requestAlwaysPermission() { manager.requestAlwaysAuthorization() }
@@ -100,16 +163,17 @@ final class TripStore {
             }
             manager.allowsBackgroundLocationUpdates = true
             manager.showsBackgroundLocationIndicator = true
-            manager.startUpdatingLocation(); status = "Recording"
+            manager.startUpdatingLocation(); status = "Recording"; refresh()
         } catch { status = "Start failed: \(error)" }
     }
     func stop() {
         manager.stopUpdatingLocation()
         guard let id = activeID, let store else { return }
-        do { try store.finish(id,Date().timeIntervalSince1970); activeID = nil; status = "Saved" }
+        do { try store.finish(id,Date().timeIntervalSince1970); activeID = nil; status = "Saved"; refresh() }
         catch { interrupted = true; status = "Save failed; trip retained: \(error)" }
     }
     func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
+        updatePermission()
         if !authorized && activeID != nil { manager.stopUpdatingLocation(); interrupted = true; status = "Location permission unavailable" }
     }
     func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
@@ -125,5 +189,6 @@ final class TripStore {
                 last = t; lastFix = fix.timestamp; interrupted = false; status = "Recording"
             } catch { manager.stopUpdatingLocation(); interrupted = true; status = "Storage failed; recording suspended: \(error)"; break }
         }
+        refresh()
     }
 }
