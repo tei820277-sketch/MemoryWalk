@@ -1,0 +1,62 @@
+name: Native TestFlight internal upload
+on:
+  push:
+    branches: [native-v2-p0]
+    paths: ['.github/workflows/native-testflight.yml']
+permissions:
+  contents: read
+jobs:
+  sign:
+    environment: memorywalk-signing
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Select iOS 26 SDK
+        run: |
+          set -euo pipefail
+          xcode=$(find /Applications -maxdepth 1 -name 'Xcode_26*.app' | sort | tail -1)
+          test -n "$xcode"
+          echo "DEVELOPER_DIR=$xcode/Contents/Developer" >> "$GITHUB_ENV"
+          DEVELOPER_DIR="$xcode/Contents/Developer" xcrun --sdk iphoneos --show-sdk-version
+      - name: Generate project
+        working-directory: native
+        run: |
+          command -v xcodegen || brew install xcodegen
+          /usr/libexec/PlistBuddy -c "Set CFBundleVersion $GITHUB_RUN_ID" Info.plist
+          xcodegen generate
+      - name: Archive and export signed IPA
+        working-directory: native
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_SIGNING_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_SIGNING_ISSUER_ID }}
+          ASC_PRIVATE_KEY: ${{ secrets.ASC_SIGNING_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          test "$ASC_KEY_ID" = 4CPQY93GHH
+          test -n "$ASC_ISSUER_ID"
+          test -n "$ASC_PRIVATE_KEY"
+          umask 077
+          mkdir -p "$HOME/.appstoreconnect/private_keys"
+          key="$HOME/.appstoreconnect/private_keys/AuthKey_${ASC_KEY_ID}.p8"
+          test ! -e "$key"
+          trap 'rm -f "$key"' EXIT
+          printf '%s' "$ASC_PRIVATE_KEY" > "$key"
+          unset ASC_PRIVATE_KEY
+          auth=(-allowProvisioningUpdates -authenticationKeyPath "$key" -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID")
+          xcodebuild -project MemoryWalk.xcodeproj -scheme MemoryWalk -configuration Release -destination 'generic/platform=iOS' -archivePath "$RUNNER_TEMP/MemoryWalk.xcarchive" DEVELOPMENT_TEAM=AVSD5FH2VX CODE_SIGN_STYLE=Automatic "${auth[@]}" archive
+          python3 - <<'PY'
+          import plistlib
+          with open('ExportOptions.plist','wb') as f:
+              plistlib.dump({'method':'app-store-connect','destination':'export','signingStyle':'automatic','teamID':'AVSD5FH2VX','manageAppVersionAndBuildNumber':False,'testFlightInternalTestingOnly':True},f)
+          PY
+          xcodebuild -exportArchive -archivePath "$RUNNER_TEMP/MemoryWalk.xcarchive" -exportPath "$RUNNER_TEMP/MemoryWalkExport" -exportOptionsPlist ExportOptions.plist "${auth[@]}"
+          test -s "$RUNNER_TEMP/MemoryWalkExport/MemoryWalk.ipa"
+          unzip -q "$RUNNER_TEMP/MemoryWalkExport/MemoryWalk.ipa" -d "$RUNNER_TEMP/MemoryWalkVerify"
+          app="$RUNNER_TEMP/MemoryWalkVerify/Payload/MemoryWalk.app"
+          codesign --verify --deep --strict "$app"
+          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$app/Info.plist")" = com.memorywalk.native
+          codesign -dv --verbose=4 "$app" 2>&1 | grep -Fx 'TeamIdentifier=AVSD5FH2VX'
+          echo 'PASS signed IPA and bundle/team verification'
+          xcrun altool --upload-app --type ios --file "$RUNNER_TEMP/MemoryWalkExport/MemoryWalk.ipa" --apiKey "$ASC_KEY_ID" --apiIssuer "$ASC_ISSUER_ID"
+          echo 'PASS upload accepted; Apple processing pending'
