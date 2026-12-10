@@ -24,6 +24,9 @@ jobs:
         run: |
           command -v xcodegen || brew install xcodegen
           /usr/libexec/PlistBuddy -c "Set CFBundleVersion $GITHUB_RUN_ID" Info.plist
+          python3 prepare_app_icon.py
+          python3 check_upload.py --self-test
+          plutil -lint Info.plist
           xcodegen generate
       - name: Archive and export signed IPA
         working-directory: native
@@ -58,5 +61,19 @@ jobs:
           test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$app/Info.plist")" = com.memorywalk.native
           codesign -dv --verbose=4 "$app" 2>&1 | grep -Fx 'TeamIdentifier=AVSD5FH2VX'
           echo 'PASS signed IPA and bundle/team verification'
-          xcrun altool --upload-app --type ios --file "$RUNNER_TEMP/MemoryWalkExport/MemoryWalk.ipa" --apiKey "$ASC_KEY_ID" --apiIssuer "$ASC_ISSUER_ID"
-          echo 'PASS upload accepted; Apple processing pending'
+          python3 - "$app" <<'PY'
+          import plistlib, pathlib, struct, sys
+          app=pathlib.Path(sys.argv[1])
+          p=plistlib.loads((app/'Info.plist').read_bytes())
+          for key,size in [('CFBundleIcons',120),('CFBundleIcons~ipad',152)]:
+              icon=p[key]['CFBundlePrimaryIcon']
+              assert icon['CFBundleIconName']=='AppIcon'
+              assert any(f.read_bytes()[16:24]==struct.pack('>II',size,size) for f in app.glob('*.png'))
+          assert len(p['UISupportedInterfaceOrientations~ipad'])==4
+          assert 'location' in p['UIBackgroundModes']
+          print('PASS packaged icon, orientation and background mode')
+          PY
+          status=0
+          xcrun altool --upload-app --type ios --file "$RUNNER_TEMP/MemoryWalkExport/MemoryWalk.ipa" --apiKey "$ASC_KEY_ID" --apiIssuer "$ASC_ISSUER_ID" > "$RUNNER_TEMP/upload.log" 2>&1 || status=$?
+          cat "$RUNNER_TEMP/upload.log"
+          python3 check_upload.py "$status" "$RUNNER_TEMP/upload.log"
