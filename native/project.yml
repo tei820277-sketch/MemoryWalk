@@ -1,0 +1,17 @@
+name: MemoryWalk
+options:
+  deploymentTarget:
+    iOS: "18.0"
+targets:
+  MemoryWalk:
+    type: application
+    platform: iOS
+    sources: [MemoryWalk]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.memorywalk.native
+        SWIFT_VERSION: "5.0"
+        GENERATE_INFOPLIST_FILE: NO
+        INFOPLIST_FILE: Info.plist
+    dependencies:
+      - sdk: libsqlite3.tbd
