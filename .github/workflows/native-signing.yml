@@ -1,0 +1,46 @@
+name: Native signing acceptance
+on:
+  push:
+    branches: [native-v2-p0]
+    paths: ['.github/workflows/native-signing.yml']
+permissions:
+  contents: read
+jobs:
+  sign:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Generate project
+        working-directory: native
+        run: |
+          command -v xcodegen || brew install xcodegen
+          xcodegen generate
+      - name: Archive and export signed IPA
+        working-directory: native
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_PRIVATE_KEY: ${{ secrets.ASC_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          key="$(mktemp)"
+          trap 'rm -f "$key"' EXIT
+          printf '%s' "$ASC_PRIVATE_KEY" > "$key"
+          unset ASC_PRIVATE_KEY
+          auth=(-allowProvisioningUpdates -authenticationKeyPath "$key" -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID")
+          xcodebuild -project MemoryWalk.xcodeproj -scheme MemoryWalk -configuration Release -destination 'generic/platform=iOS' -archivePath "$RUNNER_TEMP/MemoryWalk.xcarchive" DEVELOPMENT_TEAM=AVSD5FH2VX CODE_SIGN_STYLE=Automatic "${auth[@]}" archive
+          python3 - <<'PY'
+          import plistlib
+          with open('ExportOptions.plist','wb') as f:
+              plistlib.dump({'method':'app-store-connect','destination':'export','signingStyle':'automatic','teamID':'AVSD5FH2VX','manageAppVersionAndBuildNumber':False},f)
+          PY
+          xcodebuild -exportArchive -archivePath "$RUNNER_TEMP/MemoryWalk.xcarchive" -exportPath "$RUNNER_TEMP/MemoryWalkExport" -exportOptionsPlist ExportOptions.plist "${auth[@]}"
+          test -s "$RUNNER_TEMP/MemoryWalkExport/MemoryWalk.ipa"
+          unzip -q "$RUNNER_TEMP/MemoryWalkExport/MemoryWalk.ipa" -d "$RUNNER_TEMP/MemoryWalkVerify"
+          app="$RUNNER_TEMP/MemoryWalkVerify/Payload/MemoryWalk.app"
+          codesign --verify --deep --strict "$app"
+          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$app/Info.plist")" = com.memorywalk.native
+          codesign -dv --verbose=4 "$app" 2>&1 | grep -Fx 'TeamIdentifier=AVSD5FH2VX'
+          echo 'PASS signed IPA and bundle/team verification'
