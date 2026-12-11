@@ -244,7 +244,12 @@ final class TripStore {
         } else if allowTimeMatch, t >= trip.start, t <= (trip.end ?? Date().timeIntervalSince1970),
                   let p = trip.points.min(by: { abs($0.t-t) < abs($1.t-t) }),
                   abs(p.t-t) <= 15, p.accuracy <= 50, !p.gap,
-                  !trip.points.contains(where: { $0.gap && $0.t > min(t,p.t) && $0.t <= max(t,p.t) }) {
+                  !zip(trip.points,trip.points.dropFirst()).contains(where: { pair in
+                      let (a,b) = pair
+                      return (b.gap || b.t-a.t > 15) && t > a.t && t <= b.t
+                  }),
+                  !trip.points.contains(where: { $0.gap && $0.t > min(t,p.t) && $0.t <= max(t,p.t) }),
+                  t <= (trip.points.last?.t ?? -.infinity) {
             coordinate = CLLocationCoordinate2D(latitude:p.lat,longitude:p.lon); method = "time_match"
         }
         try store.addPhoto(PhotoMarker(id:UUID().uuidString,trip:tripID,assetID:assetID,t:t,lat:coordinate?.latitude,lon:coordinate?.longitude,method:method))
