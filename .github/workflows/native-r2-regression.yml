@@ -1,0 +1,49 @@
+name: Native R2 regression
+on:
+  push:
+    branches: [native-v2-p0-r2]
+    paths: ['.github/workflows/native-r2-regression.yml']
+permissions:
+  contents: read
+jobs:
+  regression:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test actual storage and matching code on macOS
+        working-directory: native
+        run: |
+          mkdir -p /tmp/mw-r2-test
+          cat > /tmp/mw-r2-test/main.swift <<'SWIFT'
+          import Foundation
+          import CoreLocation
+          let store = try TripStore()
+          let a = UUID().uuidString
+          let b = UUID().uuidString
+          try store.begin(a,100)
+          try store.finish(a,200)
+          try store.begin(b,300)
+          do {
+              try store.deleteTrips([a,b])
+              fatalError("active deletion accepted")
+          } catch {}
+          precondition(try store.trips().contains(where: {$0.id == a}))
+          try store.finish(b,400)
+          try store.deleteTrips([a,b])
+          precondition(try !store.trips().contains(where: {$0.id == a || $0.id == b}))
+          print("PASS batch deletion and rollback")
+          SWIFT
+          # Swift precondition autoclosures cannot throw.
+          sed -i '' 's/precondition(try store.trips().contains(where: {$0.id == a}))/let retained = try store.trips(); precondition(retained.contains(where: {$0.id == a}))/' /tmp/mw-r2-test/main.swift
+          sed -i '' 's/precondition(try !store.trips().contains(where: {$0.id == a || $0.id == b}))/let remaining = try store.trips(); precondition(!remaining.contains(where: {$0.id == a || $0.id == b}))/' /tmp/mw-r2-test/main.swift
+          # Extract actual storage implementation; recorder uses iOS-only APIs.
+          sed '/^@MainActor final class LocationRecorder/,$d' MemoryWalk/LocationRecorder.swift > /tmp/mw-r2-test/Store.swift
+          swiftc /tmp/mw-r2-test/Store.swift /tmp/mw-r2-test/main.swift -lsqlite3 -o /tmp/mw-r2-test/test
+          /tmp/mw-r2-test/test
+      - name: Compile patched iOS app
+        working-directory: native
+        run: |
+          command -v xcodegen || brew install xcodegen
+          xcodegen generate
+          xcodebuild -project MemoryWalk.xcodeproj -scheme MemoryWalk -configuration Debug -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
