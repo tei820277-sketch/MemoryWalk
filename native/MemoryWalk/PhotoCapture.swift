@@ -2,6 +2,7 @@ import SwiftUI
 import UIKit
 import Photos
 import CoreLocation
+import ImageIO
 
 enum PhotoCaptureError: LocalizedError {
     case permission, missingAsset, saveFailed
@@ -40,7 +41,7 @@ enum PhotoCaptureError: LocalizedError {
 }
 
 struct NativeCamera: UIViewControllerRepresentable {
-    let completion: (UIImage?, Date) -> Void
+    let completion: (UIImage?, Date, Bool) -> Void
     func makeCoordinator() -> Coordinator { Coordinator(completion) }
     func makeUIViewController(context: Context) -> UIImagePickerController {
         let picker = UIImagePickerController()
@@ -50,11 +51,20 @@ struct NativeCamera: UIViewControllerRepresentable {
     }
     func updateUIViewController(_ controller: UIImagePickerController, context: Context) {}
     final class Coordinator: NSObject, UIImagePickerControllerDelegate, UINavigationControllerDelegate {
-        let completion: (UIImage?, Date) -> Void
-        init(_ completion: @escaping (UIImage?, Date) -> Void) { self.completion = completion }
-        func imagePickerControllerDidCancel(_ picker: UIImagePickerController) { completion(nil, Date()) }
+        let completion: (UIImage?, Date, Bool) -> Void
+        init(_ completion: @escaping (UIImage?, Date, Bool) -> Void) { self.completion = completion }
+        func imagePickerControllerDidCancel(_ picker: UIImagePickerController) { completion(nil, Date(), false) }
         func imagePickerController(_ picker: UIImagePickerController, didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
-            completion(info[.originalImage] as? UIImage, Date())
+            let now = Date()
+            let metadata = info[.mediaMetadata] as? [String: Any]
+            let exif = metadata?[kCGImagePropertyExifDictionary as String] as? [String: Any]
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier:"en_US_POSIX")
+            formatter.timeZone = .current
+            formatter.dateFormat = "yyyy:MM:dd HH:mm:ss"
+            let capture = (exif?[kCGImagePropertyExifDateTimeOriginal as String] as? String).flatMap { formatter.date(from:$0) }
+            let reliable = capture.map { $0 <= now && now.timeIntervalSince($0) <= 600 } ?? false
+            completion(info[.originalImage] as? UIImage, reliable ? (capture ?? now) : now, reliable)
         }
     }
 }
