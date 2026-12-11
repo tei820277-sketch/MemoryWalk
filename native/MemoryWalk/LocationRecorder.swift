@@ -107,15 +107,19 @@ final class TripStore {
             return RecordedTrip(id:row.0,start:row.1,end:row.2,points:points)
         }
     }
-    func deleteTrip(_ id: String) throws {
+    func deleteTrip(_ id: String) throws { try deleteTrips([id]) }
+    func deleteTrips(_ ids: Set<String>) throws {
+        guard !ids.isEmpty else { return }
         try execute("BEGIN IMMEDIATE")
         do {
+            for id in ids {
             try statement("DELETE FROM trips WHERE id=? AND end IS NOT NULL") { s in
                 bind(s,1,id); try done(s)
             }
             guard sqlite3_changes(db) == 1 else { throw RecorderError(message:"Trip not completed or missing") }
             for table in ["fixes","photo_markers"] {
                 try statement("DELETE FROM "+table+" WHERE trip=?") { s in bind(s,1,id); try done(s) }
+            }
             }
             try execute("COMMIT")
         } catch { try? execute("ROLLBACK"); throw error }
@@ -207,6 +211,10 @@ final class TripStore {
     func deleteTrip(_ id: String) throws {
         guard id != activeID, let store else { throw RecorderError(message:"Cannot delete active trip or unavailable storage") }
         try store.deleteTrip(id); refresh()
+    }
+    func deleteTrips(_ ids: Set<String>) throws {
+        guard let store, !ids.contains(activeID ?? "") else { throw RecorderError(message:"Cannot delete active trip") }
+        try store.deleteTrips(ids); refresh()
     }
     func photos(_ id: String) throws -> [PhotoMarker] {
         guard let store else { throw RecorderError(message:"Storage unavailable") }
