@@ -3,6 +3,7 @@ name: Native TestFlight internal upload
 on:
   push:
     branches: [native-v2-p0-r2]
+    tags: ['memorywalk-p0-r3-testflight-*']
     paths: ['.github/workflows/native-testflight.yml']
 permissions:
   contents: read
@@ -24,7 +25,11 @@ jobs:
         working-directory: native
         run: |
           command -v xcodegen || brew install xcodegen
-          /usr/libexec/PlistBuddy -c "Set CFBundleVersion $GITHUB_RUN_ID" Info.plist
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            python3 build_identity.py
+          else
+            /usr/libexec/PlistBuddy -c "Set CFBundleVersion $GITHUB_RUN_ID" Info.plist
+          fi
           python3 prepare_app_icon.py
           python3 check_upload.py --self-test
           plutil -lint Info.plist
@@ -62,6 +67,9 @@ jobs:
           test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$app/Info.plist")" = com.memorywalk.native
           codesign -dv --verbose=4 "$app" 2>&1 | grep -Fx 'TeamIdentifier=AVSD5FH2VX'
           echo 'PASS signed IPA and bundle/team verification'
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            python3 build_identity.py --verify "$app/Info.plist"
+          fi
           python3 - "$app" <<'PY'
           import plistlib, pathlib, subprocess, sys
           app=pathlib.Path(sys.argv[1])

@@ -16,23 +16,34 @@ jobs:
       - name: Verify protected source
         run: |
           git diff --exit-code 42fc0fc HEAD -- native/MemoryWalk/LocationRecorder.swift native/MemoryWalk/PhotoCapture.swift
+      - name: Select iOS 26 SDK
+        run: |
+          set -euo pipefail
+          xcode=$(find /Applications -maxdepth 1 -name 'Xcode_26*.app' | sort | tail -1)
+          test -n "$xcode"
+          echo "DEVELOPER_DIR=$xcode/Contents/Developer" >> "$GITHUB_ENV"
+          DEVELOPER_DIR="$xcode/Contents/Developer" xcrun --sdk iphoneos --show-sdk-version
       - name: Generate project
         working-directory: native
         run: |
           command -v xcodegen || brew install xcodegen
+          python3 build_identity.py
           xcodegen generate
       - name: Compile unsigned iOS application
         working-directory: native
         run: |
           set -o pipefail
-          xcodebuild -project MemoryWalk.xcodeproj -scheme MemoryWalk -configuration Debug -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
+          xcodebuild -project MemoryWalk.xcodeproj -scheme MemoryWalk -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
+      - name: Verify built version information
+        working-directory: native
+        run: python3 build_identity.py --verify build/Build/Products/Release-iphoneos/MemoryWalk.app/Info.plist
       - name: Verify built permissions and localization
         working-directory: native
         run: |
           python3 - <<'PY'
           import plistlib
           from pathlib import Path
-          d=plistlib.loads(Path('build/Build/Products/Debug-iphoneos/MemoryWalk.app/Info.plist').read_bytes())
+          d=plistlib.loads(Path('build/Build/Products/Release-iphoneos/MemoryWalk.app/Info.plist').read_bytes())
           assert 'location' in d['UIBackgroundModes']
           for k in ['NSLocationWhenInUseUsageDescription','NSLocationAlwaysAndWhenInUseUsageDescription','NSCameraUsageDescription','NSPhotoLibraryUsageDescription','NSPhotoLibraryAddUsageDescription']:
               assert d[k]
