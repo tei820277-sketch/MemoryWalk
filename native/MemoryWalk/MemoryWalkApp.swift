@@ -27,6 +27,9 @@ struct MemoryWalkApp: App {
     @State private var photoItems: [PhotosPickerItem] = []
     @State private var photoTrip: String?
     @State private var pendingDelete: String?
+    @State private var editingTrips = false
+    @State private var selectedDeletes: Set<String> = []
+    @State private var confirmBatch = false
     @State private var preview: UIImage?
     @State private var showPreview = false
     @State private var busy = false
@@ -184,13 +187,25 @@ struct MemoryWalkApp: App {
                     Button("允許定位") { recorder.requestPermission() }
                     Button("允許背景定位") { recorder.requestAlwaysPermission() }
                     Divider()
-                    Text("歷史旅程").font(.headline)
+                    HStack {
+                        Text("歷史旅程").font(.headline)
+                        Spacer()
+                        Button(editingTrips ? "完成" : "編輯") { editingTrips.toggle(); selectedDeletes.removeAll() }.disabled(busy)
+                    }
+                    if editingTrips {
+                        Button("刪除選取的 \(selectedDeletes.count) 筆",role:.destructive) { confirmBatch = true }.disabled(selectedDeletes.isEmpty || busy)
+                    }
                     ForEach(recorder.trips) { row in
                         HStack {
+                            if editingTrips && row.end != nil {
+                                Button {
+                                    if selectedDeletes.contains(row.id) { selectedDeletes.remove(row.id) } else { selectedDeletes.insert(row.id) }
+                                } label: { Image(systemName:selectedDeletes.contains(row.id) ? "checkmark.circle.fill" : "circle") }
+                            }
                             Button {
                                 selected = row.id; camera = .automatic
                             } label: {
-                                Text(Date(timeIntervalSince1970:row.start).formatted()+" · "+String(format:"%.2f km",row.distance/1000)+" · \(row.points.count) 點")
+                                Text(Date(timeIntervalSince1970:row.start).formatted()+" · "+String(format:"%.2f km",row.distance/1000)+" · \(Int(max(0,(row.end ?? Date().timeIntervalSince1970)-row.start))) 秒 · \(row.points.count) 點")
                             }.disabled(recorder.activeID != nil)
                             Spacer()
                             Button(role:.destructive) { pendingDelete = row.id } label: { Image(systemName:"trash") }.disabled(row.end == nil || busy)
@@ -236,7 +251,7 @@ struct MemoryWalkApp: App {
                 Task { await importPhotos(items,tripID:id) }
             }
             .fullScreenCover(isPresented:$showCamera) {
-                NativeCamera { image,time in
+                NativeCamera { image,time,reliable in
                     showCamera = false
                     guard let image, let id = photoTrip else { return }
                     busy = true
@@ -244,8 +259,8 @@ struct MemoryWalkApp: App {
                         defer { busy = false; reloadMarkers() }
                         do {
                             let assetID = try await PhotoLibrary.save(image,time:time)
-                            // Picker completion is not the shutter timestamp: do not infer a location.
-                            try recorder.associatePhoto(tripID:id,assetID:assetID,time:time,location:nil,allowTimeMatch:false)
+                            // Only EXIF-derived capture time may be matched.
+                            try recorder.associatePhoto(tripID:id,assetID:assetID,time:time,location:nil,allowTimeMatch:reliable)
                         } catch { exportError = error.localizedDescription }
                     }
                 }.ignoresSafeArea()
@@ -253,6 +268,16 @@ struct MemoryWalkApp: App {
             .sheet(isPresented:$showPreview) {
                 if let preview { Image(uiImage:preview).resizable().scaledToFit().padding() }
             }
+            .alert("永久刪除選取旅程？",isPresented:$confirmBatch) {
+                Button("刪除",role:.destructive) {
+                    do {
+                        try recorder.deleteTrips(selectedDeletes)
+                        if let selected, selectedDeletes.contains(selected) { self.selected = nil }
+                        selectedDeletes.removeAll(); editingTrips = false; reloadMarkers()
+                    } catch { exportError = String(describing:error) }
+                }
+                Button("取消",role:.cancel) {}
+            } message: { Text("原始相簿照片不會刪除。") }
             .confirmationDialog("永久刪除此旅程？原始相簿照片不會刪除。",isPresented:Binding(get:{pendingDelete != nil},set:{if !$0 { pendingDelete = nil }}),titleVisibility:.visible) {
                 Button("刪除旅程",role:.destructive) {
                     if let id = pendingDelete {
