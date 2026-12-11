@@ -30,6 +30,15 @@ struct MemoryWalkApp: App {
     @State private var preview: UIImage?
     @State private var showPreview = false
     @State private var busy = false
+    @State private var follow = true
+    @State private var pure = false
+    @State private var correcting: PhotoMarker?
+    @State private var latText = ""
+    @State private var lonText = ""
+    private func followLatest() {
+        guard follow, recorder.activeID != nil, let p = trip?.points.last else { return }
+        camera = .region(MKCoordinateRegion(center:CLLocationCoordinate2D(latitude:p.lat,longitude:p.lon),latitudinalMeters:500,longitudinalMeters:500))
+    }
     private func reloadMarkers() {
         do { markers = try trip.map { try recorder.photos($0.id) } ?? [] }
         catch { markers = []; exportError = String(describing:error) }
@@ -46,6 +55,7 @@ struct MemoryWalkApp: App {
         } catch { exportError = error.localizedDescription }
     }
     private func viewPhoto(_ marker: PhotoMarker) {
+        if marker.assetID.hasPrefix("pin:") { correcting = marker; latText = marker.lat.map { String($0) } ?? ""; lonText = marker.lon.map { String($0) } ?? ""; return }
         guard let asset = PhotoLibrary.asset(marker.assetID) else { exportError = "照片不可存取，請檢查相簿權限"; return }
         let options = PHImageRequestOptions()
         options.deliveryMode = .highQualityFormat
@@ -80,6 +90,37 @@ struct MemoryWalkApp: App {
                     Text(recorder.status == "Recording" ? "記錄中" : recorder.status == "Ready" ? "待命" : recorder.status == "Saved" ? "已儲存" : recorder.status).font(.headline)
                     Text("定位權限："+recorder.permission)
                     if let error = recorder.readError { Text(error).foregroundStyle(.red) }
+                    if pure {
+                        GeometryReader { geometry in
+                            Canvas { context, size in
+                                let points = trip?.points ?? []
+                                let coords = points.map { CLLocationCoordinate2D(latitude:$0.lat,longitude:$0.lon) } + markers.compactMap { m in
+                                    guard let lat = m.lat, let lon = m.lon else { return nil }
+                                    return CLLocationCoordinate2D(latitude:lat,longitude:lon)
+                                }
+                                guard let first = coords.first else { return }
+                                let xs = coords.map { $0.longitude }, ys = coords.map { $0.latitude }
+                                let minX = xs.min() ?? first.longitude, maxX = xs.max() ?? first.longitude
+                                let minY = ys.min() ?? first.latitude, maxY = ys.max() ?? first.latitude
+                                let scale = min(max(1,size.width-32)/max(0.0001,maxX-minX),max(1,size.height-32)/max(0.0001,maxY-minY))
+                                func project(_ lat:Double,_ lon:Double) -> CGPoint {
+                                    CGPoint(x:size.width/2+(lon-(minX+maxX)/2)*scale,y:size.height/2-(lat-(minY+maxY)/2)*scale)
+                                }
+                                var path = Path()
+                                for (i,p) in points.enumerated() {
+                                    let q = project(p.lat,p.lon)
+                                    if i == 0 || p.gap { path.move(to:q) } else { path.addLine(to:q) }
+                                }
+                                context.stroke(path,with:.color(.blue),lineWidth:3)
+                                for m in markers {
+                                    if let lat = m.lat, let lon = m.lon {
+                                        let q = project(lat,lon)
+                                        context.fill(Path(ellipseIn:CGRect(x:q.x-5,y:q.y-5,width:10,height:10)),with:.color(.orange))
+                                    }
+                                }
+                            }
+                        }.frame(height:280).background(Color(uiColor:.secondarySystemBackground))
+                    } else {
                     Map(position:$camera) {
                         if let trip {
                             ForEach(Array(segments(trip.points).enumerated()),id:\.offset) { item in
@@ -92,12 +133,17 @@ struct MemoryWalkApp: App {
                         ForEach(markers) { marker in
                             if let lat = marker.lat, let lon = marker.lon {
                                 Annotation("照片",coordinate:CLLocationCoordinate2D(latitude:lat,longitude:lon)) {
-                                    Button { viewPhoto(marker) } label: { Image(systemName:"camera.fill").padding(8).background(.yellow,in:Circle()) }
+                                    Button { viewPhoto(marker) } label: { Image(systemName:marker.assetID.hasPrefix("pin:") ? "mappin" : "camera.fill").padding(8).background(.yellow,in:Circle()) }
                                 }
                             }
                         }
                     }.frame(height:280)
-                    Button("顯示完整路線") { camera = .automatic }
+                    }
+                    HStack {
+                        Toggle("純足跡",isOn:$pure)
+                        Toggle("跟隨",isOn:$follow)
+                        Button("全圖") { follow = false; camera = .automatic }
+                    }.font(.caption)
                     if let trip {
                         TimelineView(.periodic(from:.now,by:1)) { context in
                             let elapsed = max(0,(trip.end ?? context.date.timeIntervalSince1970)-trip.start)
@@ -106,7 +152,7 @@ struct MemoryWalkApp: App {
                         Text("定位中斷標記：\(trip.points.filter { $0.gap }.count)")
                         if let p = trip.points.last {
                             Text("最後定位："+Date(timeIntervalSince1970:p.t).formatted(date:.omitted,time:.standard))
-                            Text(String(format:"水平精度：%.1f m",p.accuracy))
+                            Text(String(format:"水平精度：%.1f m",p.accuracy)).foregroundStyle(p.accuracy > 50 ? Color.orange : Color.primary)
                             TimelineView(.periodic(from:.now,by:1)) { context in
                                 if trip.end == nil { Text("距最後定位：\(Int(max(0,context.date.timeIntervalSince1970-p.t))) 秒") }
                             }
@@ -118,11 +164,20 @@ struct MemoryWalkApp: App {
                                 guard UIImagePickerController.isSourceTypeAvailable(.camera) else { exportError = "相機不可用"; return }
                                 photoTrip = trip.id; showCamera = true
                             }.disabled(busy)
+                            Button("位置標註") {
+                                do { try recorder.markCurrentPosition(); reloadMarkers() }
+                                catch { exportError = String(describing:error) }
+                            }.disabled(recorder.status != "Recording" || busy)
                             PhotosPicker(selection:$photoItems,maxSelectionCount:10,matching:.images) { Text("匯入照片") }.disabled(busy)
                         }
                         ForEach(markers) { marker in
-                            Button { viewPhoto(marker) } label: {
-                                Label(Date(timeIntervalSince1970:marker.t).formatted()+" · "+(marker.lat == nil ? "未定位" : marker.method),systemImage:"camera")
+                            HStack {
+                                Button { viewPhoto(marker) } label: {
+                                    Label(Date(timeIntervalSince1970:marker.t).formatted()+" · "+(marker.lat == nil ? "未定位" : marker.method),systemImage:marker.assetID.hasPrefix("pin:") ? "mappin" : "camera")
+                                }
+                                Button("修正位置") {
+                                    correcting = marker; latText = marker.lat.map { String($0) } ?? ""; lonText = marker.lon.map { String($0) } ?? ""
+                                }
                             }
                         }
                     }
@@ -160,6 +215,22 @@ struct MemoryWalkApp: App {
                 }.padding().frame(maxWidth:.infinity).background(.regularMaterial)
             }
             .task(id:trip?.id) { reloadMarkers() }
+            .onChange(of:recorder.lastFix) { _,_ in followLatest() }
+            .onChange(of:follow) { _,_ in followLatest() }
+            .sheet(item:$correcting) { marker in
+                VStack(spacing:16) {
+                    Text("手動標註位置").font(.headline)
+                    TextField("緯度",text:$latText).textFieldStyle(.roundedBorder)
+                    TextField("經度",text:$lonText).textFieldStyle(.roundedBorder)
+                    Button("儲存") {
+                        guard let lat = Double(latText), let lon = Double(lonText), lat.isFinite, lon.isFinite, CLLocationCoordinate2DIsValid(CLLocationCoordinate2D(latitude:lat,longitude:lon)) else { exportError = "座標無效"; return }
+                        do { try recorder.correctMarker(marker,coordinate:CLLocationCoordinate2D(latitude:lat,longitude:lon)); reloadMarkers(); correcting = nil }
+                        catch { exportError = String(describing:error) }
+                    }
+                    Button("取消") { correcting = nil }
+                    if let exportError { Text(exportError).foregroundStyle(.red) }
+                }.padding()
+            }
             .onChange(of:photoItems) { _,items in
                 guard !items.isEmpty, let id = trip?.id else { return }
                 Task { await importPhotos(items,tripID:id) }
