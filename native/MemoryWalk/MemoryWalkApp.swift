@@ -91,6 +91,7 @@ struct MemoryWalkApp: App {
             VStack(spacing:8) {
                 HStack {
                     Text(["拾光足跡","旅程照片","歷史旅程","設定"][page]).font(.title2.bold())
+                    Text(BuildIdentity.shortLabel).font(.caption2).foregroundStyle(.secondary)
                     Spacer()
                     Text(recorder.status == "Recording" ? "記錄中" : recorder.status == "Saved" ? "已儲存" : "待命").font(.caption)
                 }.padding(.horizontal)
@@ -216,6 +217,15 @@ struct MemoryWalkApp: App {
 
                             } else {
                                 Text("定位權限："+recorder.permission)
+                                GroupBox("關於拾光足跡") {
+                                    VStack(alignment:.leading,spacing:6) {
+                                        Text("產品版本："+BuildIdentity.value("CFBundleShortVersionString"))
+                                        Text("開發版本："+BuildIdentity.value("MWRelease"))
+                                        Text("Build："+BuildIdentity.value("CFBundleVersion"))
+                                        Text("Git："+BuildIdentity.value("MWGitCommit")).textSelection(.enabled)
+                                        Text("建置時間："+BuildIdentity.value("MWBuildTime"))
+                                    }.font(.caption).frame(maxWidth:.infinity,alignment:.leading)
+                                }
                     if let trip {
                         TimelineView(.periodic(from:.now,by:1)) { context in
                             let elapsed = max(0,(trip.end ?? context.date.timeIntervalSince1970)-trip.start)
@@ -396,5 +406,16 @@ private struct MarkerPositionEditor: View {
                 position = .region(MKCoordinateRegion(center:initial,latitudinalMeters:300,longitudinalMeters:300))
             }
         }
+    }
+}
+
+private enum BuildIdentity {
+    static func value(_ key: String) -> String {
+        guard let value = Bundle.main.object(forInfoDictionaryKey:key) as? String,
+              !value.isEmpty, !value.contains("$(") else { return "未提供" }
+        return value
+    }
+    static var shortLabel: String {
+        "V"+value("CFBundleShortVersionString")+" "+value("MWRelease")
     }
 }
