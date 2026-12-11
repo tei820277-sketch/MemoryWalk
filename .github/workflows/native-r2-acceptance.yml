@@ -1,0 +1,36 @@
+name: Native R2 targeted acceptance
+on:
+  push:
+    branches: [native-v2-p0-r2]
+    paths: ['.github/workflows/native-r2-acceptance.yml']
+permissions:
+  contents: read
+jobs:
+  compile:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Generate project
+        working-directory: native
+        run: |
+          xcodebuild -version
+          command -v xcodegen || brew install xcodegen
+          xcodegen generate
+      - name: Compile unsigned iOS application
+        working-directory: native
+        run: |
+          set -o pipefail
+          xcodebuild -project MemoryWalk.xcodeproj -scheme MemoryWalk -configuration Debug -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
+      - name: Verify built permissions
+        working-directory: native
+        run: |
+          python3 - <<'PY'
+          import plistlib
+          from pathlib import Path
+          d=plistlib.loads(Path('build/Build/Products/Debug-iphoneos/MemoryWalk.app/Info.plist').read_bytes())
+          assert 'location' in d['UIBackgroundModes']
+          for k in ['NSLocationWhenInUseUsageDescription','NSLocationAlwaysAndWhenInUseUsageDescription','NSCameraUsageDescription','NSPhotoLibraryUsageDescription','NSPhotoLibraryAddUsageDescription']:
+              assert d[k]
+          print('PASS built permissions')
+          PY
