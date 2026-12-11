@@ -2,7 +2,7 @@ name: Native TestFlight internal upload
 # P0-R1: persisted GPS map and diagnostic UI acceptance
 on:
   push:
-    branches: [native-v2-p0]
+    branches: [native-v2-p0-r2]
     paths: ['.github/workflows/native-testflight.yml']
 permissions:
   contents: read
