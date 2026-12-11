@@ -12,6 +12,15 @@ struct RecordedFix: Codable {
     let accuracy: Double
     let gap: Bool
 }
+struct PhotoMarker: Codable, Identifiable {
+    let id: String
+    let trip: String
+    let assetID: String
+    let t: Double
+    let lat: Double?
+    let lon: Double?
+    let method: String
+}
 struct RecordedTrip: Codable, Identifiable {
     let id: String
     let start: Double
@@ -31,7 +40,7 @@ final class TripStore {
         let dir = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
         guard sqlite3_open(dir.appendingPathComponent("memorywalk-native.sqlite").path, &db) == SQLITE_OK else { sqlite3_close(db); throw RecorderError(message: "Database open failed") }
         do {
-            try execute("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS trips(id TEXT PRIMARY KEY,start REAL NOT NULL,end REAL); CREATE UNIQUE INDEX IF NOT EXISTS one_active ON trips((1)) WHERE end IS NULL; CREATE TABLE IF NOT EXISTS fixes(trip TEXT NOT NULL,t REAL NOT NULL,lat REAL NOT NULL,lon REAL NOT NULL,accuracy REAL NOT NULL,gap INTEGER NOT NULL,PRIMARY KEY(trip,t));")
+            try execute("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS trips(id TEXT PRIMARY KEY,start REAL NOT NULL,end REAL); CREATE UNIQUE INDEX IF NOT EXISTS one_active ON trips((1)) WHERE end IS NULL; CREATE TABLE IF NOT EXISTS photo_markers(id TEXT PRIMARY KEY,trip TEXT NOT NULL,asset TEXT NOT NULL,t REAL NOT NULL,lat REAL,lon REAL,method TEXT NOT NULL,UNIQUE(trip,asset)); CREATE TABLE IF NOT EXISTS fixes(trip TEXT NOT NULL,t REAL NOT NULL,lat REAL NOT NULL,lon REAL NOT NULL,accuracy REAL NOT NULL,gap INTEGER NOT NULL,PRIMARY KEY(trip,t));")
         } catch { sqlite3_close(db); db = nil; throw error }
     }
     deinit { sqlite3_close(db) }
@@ -98,6 +107,42 @@ final class TripStore {
             return RecordedTrip(id:row.0,start:row.1,end:row.2,points:points)
         }
     }
+    func deleteTrip(_ id: String) throws {
+        try execute("BEGIN IMMEDIATE")
+        do {
+            try statement("DELETE FROM trips WHERE id=? AND end IS NOT NULL") { s in
+                bind(s,1,id); try done(s)
+            }
+            guard sqlite3_changes(db) == 1 else { throw RecorderError(message:"Trip not completed or missing") }
+            for table in ["fixes","photo_markers"] {
+                try statement("DELETE FROM "+table+" WHERE trip=?") { s in bind(s,1,id); try done(s) }
+            }
+            try execute("COMMIT")
+        } catch { try? execute("ROLLBACK"); throw error }
+    }
+    func addPhoto(_ marker: PhotoMarker) throws {
+        try statement("INSERT INTO photo_markers(id,trip,asset,t,lat,lon,method) SELECT ?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM trips WHERE id=?)") { s in
+            bind(s,1,marker.id); bind(s,2,marker.trip); bind(s,3,marker.assetID)
+            sqlite3_bind_double(s,4,marker.t)
+            if let lat = marker.lat { sqlite3_bind_double(s,5,lat) } else { sqlite3_bind_null(s,5) }
+            if let lon = marker.lon { sqlite3_bind_double(s,6,lon) } else { sqlite3_bind_null(s,6) }
+            bind(s,7,marker.method); bind(s,8,marker.trip); try done(s)
+            guard sqlite3_changes(db) == 1 else { throw RecorderError(message:"Trip missing") }
+        }
+    }
+    func photos(_ id: String) throws -> [PhotoMarker] {
+        var rows: [PhotoMarker] = []
+        try statement("SELECT id,asset,t,lat,lon,method FROM photo_markers WHERE trip=? ORDER BY t") { s in
+            bind(s,1,id)
+            while true {
+                let code = sqlite3_step(s)
+                if code == SQLITE_DONE { break }
+                guard code == SQLITE_ROW, let key = sqlite3_column_text(s,0), let asset = sqlite3_column_text(s,1), let method = sqlite3_column_text(s,5) else { throw RecorderError(message:"Photo index read failed") }
+                rows.append(PhotoMarker(id:String(cString:key),trip:id,assetID:String(cString:asset),t:sqlite3_column_double(s,2),lat:sqlite3_column_type(s,3) == SQLITE_NULL ? nil : sqlite3_column_double(s,3),lon:sqlite3_column_type(s,4) == SQLITE_NULL ? nil : sqlite3_column_double(s,4),method:String(cString:method)))
+            }
+        }
+        return rows
+    }
     func append(_ id: String, _ fix: CLLocation, gap: Bool) throws {
         try statement("INSERT INTO fixes(trip,t,lat,lon,accuracy,gap) VALUES(?,?,?,?,?,?)") { s in
             bind(s,1,id); sqlite3_bind_double(s,2,fix.timestamp.timeIntervalSince1970)
@@ -150,6 +195,30 @@ final class TripStore {
             }
         } catch { status = "Storage error: \(error)" }
         updatePermission(); refresh()
+    }
+    func deleteTrip(_ id: String) throws {
+        guard id != activeID, let store else { throw RecorderError(message:"Cannot delete active trip or unavailable storage") }
+        try store.deleteTrip(id); refresh()
+    }
+    func photos(_ id: String) throws -> [PhotoMarker] {
+        guard let store else { throw RecorderError(message:"Storage unavailable") }
+        return try store.photos(id)
+    }
+    func associatePhoto(tripID: String, assetID: String, time: Date, location: CLLocation?) throws {
+        guard let store, let trip = trips.first(where: { $0.id == tripID }), !assetID.isEmpty else { throw RecorderError(message:"Trip or photo unavailable") }
+        let t = time.timeIntervalSince1970
+        guard t.isFinite else { throw RecorderError(message:"Invalid photo time") }
+        var coordinate: CLLocationCoordinate2D?
+        var method = "unknown"
+        if let location, CLLocationCoordinate2DIsValid(location.coordinate) {
+            coordinate = location.coordinate; method = "photo_gps"
+        } else if t >= trip.start, t <= (trip.end ?? Date().timeIntervalSince1970),
+                  let p = trip.points.min(by: { abs($0.t-t) < abs($1.t-t) }),
+                  abs(p.t-t) <= 15, p.accuracy <= 50, !p.gap,
+                  !trip.points.contains(where: { $0.gap && $0.t > min(t,p.t) && $0.t <= max(t,p.t) }) {
+            coordinate = CLLocationCoordinate2D(latitude:p.lat,longitude:p.lon); method = "time_match"
+        }
+        try store.addPhoto(PhotoMarker(id:UUID().uuidString,trip:tripID,assetID:assetID,t:t,lat:coordinate?.latitude,lon:coordinate?.longitude,method:method))
     }
     func requestPermission() { manager.requestWhenInUseAuthorization() }
     func requestAlwaysPermission() { manager.requestAlwaysAuthorization() }
