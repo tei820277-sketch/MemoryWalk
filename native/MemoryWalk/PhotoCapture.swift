@@ -60,9 +60,15 @@ struct NativeCamera: UIViewControllerRepresentable {
             let exif = metadata?[kCGImagePropertyExifDictionary as String] as? [String: Any]
             let formatter = DateFormatter()
             formatter.locale = Locale(identifier:"en_US_POSIX")
-            formatter.timeZone = .current
-            formatter.dateFormat = "yyyy:MM:dd HH:mm:ss"
-            let capture = (exif?[kCGImagePropertyExifDateTimeOriginal as String] as? String).flatMap { formatter.date(from:$0) }
+            formatter.timeZone = TimeZone(secondsFromGMT:0)
+            formatter.isLenient = false
+            formatter.dateFormat = "yyyy:MM:dd HH:mm:ssXXXXX"
+            var capture: Date?
+            if let stamp = exif?[kCGImagePropertyExifDateTimeOriginal as String] as? String,
+               let offset = exif?["OffsetTimeOriginal"] as? String,
+               offset.range(of:"^[+-][0-9]{2}:[0-9]{2}$",options:.regularExpression) != nil {
+                capture = formatter.date(from:stamp+offset)
+            }
             let reliable = capture.map { $0 <= now && now.timeIntervalSince($0) <= 600 } ?? false
             completion(info[.originalImage] as? UIImage, reliable ? (capture ?? now) : now, reliable)
         }
