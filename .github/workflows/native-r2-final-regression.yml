@@ -1,0 +1,72 @@
+name: Native R2 final regression
+on:
+  push:
+    branches: [native-v2-p0-r2]
+    paths: ['.github/workflows/native-r2-final-regression.yml']
+permissions:
+  contents: read
+jobs:
+  regression:
+    runs-on: macos-15
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test actual storage and extracted matching logic
+        working-directory: native
+        run: |
+          mkdir -p /tmp/mw-final
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          s=Path('MemoryWalk/LocationRecorder.swift').read_text()
+          p=Path('MemoryWalk/PhotoCapture.swift').read_text()
+          root=Path('/tmp/mw-final')
+          root.joinpath('Store.swift').write_text(s.split('@MainActor final class LocationRecorder')[0])
+          body=s.split('func associatePhoto(')[1].split('func requestPermission')[0]
+          body=body[body.index('        var coordinate:'):body.index('        try store.addPhoto')]
+          root.joinpath('Match.swift').write_text('import Foundation\nimport CoreLocation\nfunc match(_ trip: RecordedTrip, _ t: Double, _ allowTimeMatch: Bool = true, _ location: CLLocation? = nil) -> String {\n'+body+'\nreturn method\n}\n')
+          body=p[p.index('            let formatter = DateFormatter()'):p.index('            completion(info[.originalImage]')]
+          root.joinpath('Exif.swift').write_text('import Foundation\nimport ImageIO\nfunc exifValid(_ exif: [String:Any]?, _ now: Date) -> Bool {\n'+body+'\nreturn reliable\n}\n')
+          PY
+          cat > /tmp/mw-final/main.swift <<'SWIFT'
+          import Foundation
+          import CoreLocation
+          import SQLite3
+          import ImageIO
+          let dir = try FileManager.default.url(for:.applicationSupportDirectory,in:.userDomainMask,appropriateFor:nil,create:true)
+          let url = dir.appendingPathComponent("memorywalk-native.sqlite")
+          precondition(!FileManager.default.fileExists(atPath:url.path))
+          var db: OpaquePointer?
+          precondition(sqlite3_open(url.path,&db) == SQLITE_OK)
+          func sql(_ s:String) { precondition(sqlite3_exec(db,s,nil,nil,nil) == SQLITE_OK) }
+          sql("CREATE TABLE trips(id TEXT PRIMARY KEY,start REAL NOT NULL,end REAL); CREATE TABLE fixes(trip TEXT NOT NULL,t REAL NOT NULL,lat REAL NOT NULL,lon REAL NOT NULL,accuracy REAL NOT NULL,gap INTEGER NOT NULL,PRIMARY KEY(trip,t)); INSERT INTO trips VALUES('old',100,200); INSERT INTO fixes VALUES('old',110,25,121,5,0);")
+          sqlite3_close(db)
+          let store = try TripStore()
+          let old = try store.trips()
+          precondition(old.count == 1 && old[0].points.count == 1 && old[0].points[0].lat == 25)
+          print("PASS legacy migration")
+          try store.begin("second",300); try store.finish("second",400)
+          precondition(sqlite3_open(url.path,&db) == SQLITE_OK)
+          sql("CREATE TABLE delete_counter(n INTEGER); INSERT INTO delete_counter VALUES(0); CREATE TRIGGER fail_second BEFORE DELETE ON trips BEGIN UPDATE delete_counter SET n=n+1; SELECT CASE WHEN (SELECT n FROM delete_counter)=2 THEN RAISE(ABORT,'forced second deletion failure') END; END;")
+          sqlite3_close(db)
+          do { try store.deleteTrips(["old","second"]); fatalError("expected failure") } catch {}
+          let retained = try store.trips()
+          precondition(retained.count == 2 && retained.first(where:{$0.id=="old"})?.points.count == 1)
+          print("PASS forced second deletion rollback")
+          func fix(_ t:Double,_ gap:Bool=false)->RecordedFix { RecordedFix(t:t,lat:25,lon:121,accuracy:5,gap:gap) }
+          let trip = RecordedTrip(id:"test",start:100,end:200,points:[fix(100),fix(110),fix(170,true),fix(180)])
+          precondition(match(trip,105) == "time_match")
+          precondition(match(trip,120) == "unknown")
+          precondition(match(trip,185) == "unknown")
+          precondition(match(trip,105,false) == "unknown")
+          precondition(match(trip,120,true,CLLocation(latitude:25,longitude:121)) == "photo_gps")
+          print("PASS photo match boundaries")
+          let now = ISO8601DateFormatter().date(from:"2026-12-11T02:00:10Z")!
+          let key = kCGImagePropertyExifDateTimeOriginal as String
+          precondition(exifValid([key:"2026:12:11 10:00:00","OffsetTimeOriginal":"+08:00"],now))
+          precondition(!exifValid([key:"2026:12:11 10:00:00"],now))
+          precondition(!exifValid([key:"2026:12:11 10:00:00","OffsetTimeOriginal":"+09:00"],now))
+          print("PASS EXIF offset gate")
+          SWIFT
+          swiftc /tmp/mw-final/*.swift -lsqlite3 -o /tmp/mw-final/test
+          /tmp/mw-final/test
