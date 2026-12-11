@@ -175,7 +175,10 @@ struct MemoryWalkApp: App {
                         ForEach(markers) { marker in
                             HStack {
                                 Button { viewPhoto(marker) } label: {
+                                    HStack {
+                                        MarkerThumbnail(assetID:marker.assetID)
                                     Label(Date(timeIntervalSince1970:marker.t).formatted()+" · "+(marker.lat == nil ? "未定位" : marker.method == "time_match" ? "依拍攝時間定位" : marker.method == "manual_pin" ? "手動位置標註" : marker.method == "manual" ? "手動修正" : marker.method == "photo_gps" ? "照片 GPS 定位" : "已定位"),systemImage:marker.assetID.hasPrefix("pin:") ? "mappin" : "camera")
+                                    }
                                 }
                                 Button("修正位置") {
                                     correcting = marker; latText = marker.lat.map { String($0) } ?? ""; lonText = marker.lon.map { String($0) } ?? ""
@@ -228,8 +231,10 @@ struct MemoryWalkApp: App {
                         } else { Text("尚無已儲存 GPS 點") }
                     }
 
-                    Button("允許定位") { recorder.requestPermission() }
-                    Button("允許背景定位") { recorder.requestAlwaysPermission() }
+                    if recorder.permission != "永遠允許" {
+                        Button("允許定位") { recorder.requestPermission() }
+                        Button("允許背景定位") { recorder.requestAlwaysPermission() }
+                    }
                     Button("匯出 GPS 診斷 JSON") {
                         recorder.refresh()
                         guard recorder.readError == nil else { return }
@@ -277,18 +282,10 @@ struct MemoryWalkApp: App {
             .onChange(of:recorder.lastFix) { _,_ in followLatest() }
             .onChange(of:follow) { _,_ in followLatest() }
             .sheet(item:$correcting) { marker in
-                VStack(spacing:16) {
-                    Text("手動標註位置").font(.headline)
-                    TextField("緯度",text:$latText).textFieldStyle(.roundedBorder)
-                    TextField("經度",text:$lonText).textFieldStyle(.roundedBorder)
-                    Button("儲存") {
-                        guard let lat = Double(latText), let lon = Double(lonText), lat.isFinite, lon.isFinite, CLLocationCoordinate2DIsValid(CLLocationCoordinate2D(latitude:lat,longitude:lon)) else { exportError = "座標無效"; return }
-                        do { try recorder.correctMarker(marker,coordinate:CLLocationCoordinate2D(latitude:lat,longitude:lon)); reloadMarkers(); correcting = nil }
-                        catch { exportError = String(describing:error) }
-                    }
-                    Button("取消") { correcting = nil }
-                    if let exportError { Text(exportError).foregroundStyle(.red) }
-                }.padding()
+                MarkerPositionEditor(marker:marker, fallback:trip?.points.last.map { CLLocationCoordinate2D(latitude:$0.lat,longitude:$0.lon) }) { coordinate in
+                    do { try recorder.correctMarker(marker,coordinate:coordinate); reloadMarkers(); correcting = nil; return true }
+                    catch { exportError = String(describing:error); return false }
+                }
             }
             .onChange(of:photoItems) { _,items in
                 guard !items.isEmpty, let id = trip?.id else { return }
@@ -335,6 +332,68 @@ struct MemoryWalkApp: App {
             .onChange(of:phase) { _,new in if new == .active { recorder.refresh() } }
             .fileExporter(isPresented:$exporting,document:document,contentType:.json,defaultFilename:"MemoryWalk-native-diagnostics") { result in
                 if case .failure(let error) = result { exportError = error.localizedDescription }
+            }
+        }
+    }
+}
+
+private struct MarkerThumbnail: View {
+    let assetID: String
+    @State private var image: UIImage?
+    @State private var request: PHImageRequestID?
+    var body: some View {
+        Group {
+            if let image { Image(uiImage:image).resizable().scaledToFill() }
+            else { Image(systemName:assetID.hasPrefix("pin:") ? "mappin" : "photo").frame(maxWidth:.infinity,maxHeight:.infinity).background(Color.secondary.opacity(0.12)) }
+        }.frame(width:72,height:72).clipped().clipShape(RoundedRectangle(cornerRadius:8))
+        .task(id:assetID) {
+            image = nil
+            guard !assetID.hasPrefix("pin:"), let asset = PhotoLibrary.asset(assetID) else { return }
+            let options = PHImageRequestOptions()
+            options.isNetworkAccessAllowed = false
+            options.deliveryMode = .opportunistic
+            request = PHImageManager.default().requestImage(for:asset,targetSize:CGSize(width:216,height:216),contentMode:.aspectFill,options:options) { result,_ in
+                DispatchQueue.main.async { if let result { image = result } }
+            }
+        }
+        .onDisappear { if let request { PHImageManager.default().cancelImageRequest(request) }; request = nil }
+    }
+}
+
+private struct MarkerPositionEditor: View {
+    let marker: PhotoMarker
+    let fallback: CLLocationCoordinate2D?
+    let save: (CLLocationCoordinate2D) -> Bool
+    @Environment(\.dismiss) private var dismiss
+    @State private var position: MapCameraPosition = .automatic
+    @State private var center: CLLocationCoordinate2D?
+    @State private var failed = false
+    var body: some View {
+        VStack(spacing:12) {
+            Text("修正位置").font(.headline)
+            Text("移動地圖，將中央圖釘對準正確位置").font(.caption)
+            Map(position:$position) {}
+                .onMapCameraChange(frequency:.continuous) { context in center = context.region.center }
+                .overlay {
+                    Image(systemName:"mappin.circle.fill").font(.largeTitle).foregroundStyle(.red).allowsHitTesting(false)
+                }
+            if let center { Text(String(format:"%.6f, %.6f",center.latitude,center.longitude)).font(.caption.monospacedDigit()) }
+            if failed { Text("儲存失敗，請確認位置").foregroundStyle(.red) }
+            HStack {
+                Button("取消") { dismiss() }.buttonStyle(.bordered)
+                Button("確認新位置") {
+                    guard let center, CLLocationCoordinate2DIsValid(center) else { return }
+                    failed = !save(center)
+                }.buttonStyle(.borderedProminent).disabled(center == nil)
+            }
+        }.padding()
+        .onAppear {
+            let initial: CLLocationCoordinate2D?
+            if let lat = marker.lat, let lon = marker.lon { initial = CLLocationCoordinate2D(latitude:lat,longitude:lon) }
+            else { initial = fallback }
+            if let initial {
+                center = initial
+                position = .region(MKCoordinateRegion(center:initial,latitudinalMeters:300,longitudinalMeters:300))
             }
         }
     }
