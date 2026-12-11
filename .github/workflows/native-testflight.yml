@@ -1,9 +1,9 @@
-name: Native TestFlight internal upload
+name: Native TestFlight upload
 # P0-R1: persisted GPS map and diagnostic UI acceptance
 on:
   push:
     branches: [native-v2-p0-r2]
-    tags: ['memorywalk-p0-r3-testflight-*']
+    tags: ['memorywalk-p0-r3-testflight-*', 'memorywalk-p0-r3-external-*']
     paths: ['.github/workflows/native-testflight.yml']
 permissions:
   contents: read
@@ -12,8 +12,13 @@ jobs:
     environment: memorywalk-signing
     runs-on: macos-15
     timeout-minutes: 20
+    env:
+      MW_EXTERNAL_TESTFLIGHT: ${{ startsWith(github.ref, 'refs/tags/memorywalk-p0-r3-external-') && 'true' || 'false' }}
+      MW_SOURCE_SHA: ${{ startsWith(github.ref, 'refs/tags/memorywalk-p0-r3-external-') && 'e931e83218fb569af954b98dd036e052f5c256e2' || github.sha }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.MW_SOURCE_SHA }}
       - name: Select iOS 26 SDK
         run: |
           set -euo pipefail
@@ -26,7 +31,7 @@ jobs:
         run: |
           command -v xcodegen || brew install xcodegen
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then
-            python3 build_identity.py
+            GITHUB_SHA="$MW_SOURCE_SHA" python3 build_identity.py
           else
             /usr/libexec/PlistBuddy -c "Set CFBundleVersion $GITHUB_RUN_ID" Info.plist
           fi
@@ -55,9 +60,19 @@ jobs:
           auth=(-allowProvisioningUpdates -authenticationKeyPath "$key" -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID")
           xcodebuild -project MemoryWalk.xcodeproj -scheme MemoryWalk -configuration Release -destination 'generic/platform=iOS' -archivePath "$RUNNER_TEMP/MemoryWalk.xcarchive" DEVELOPMENT_TEAM=AVSD5FH2VX CODE_SIGN_STYLE=Automatic "${auth[@]}" archive
           python3 - <<'PY'
+          import os
           import plistlib
-          with open('ExportOptions.plist','wb') as f:
-              plistlib.dump({'method':'app-store-connect','destination':'export','signingStyle':'automatic','teamID':'AVSD5FH2VX','manageAppVersionAndBuildNumber':False,'testFlightInternalTestingOnly':True},f)
+
+          options = {
+              'method': 'app-store-connect',
+              'destination': 'export',
+              'signingStyle': 'automatic',
+              'teamID': 'AVSD5FH2VX',
+              'manageAppVersionAndBuildNumber': False,
+              'testFlightInternalTestingOnly': os.environ['MW_EXTERNAL_TESTFLIGHT'] == 'false',
+          }
+          with open('ExportOptions.plist', 'wb') as f:
+              plistlib.dump(options, f)
           PY
           xcodebuild -exportArchive -archivePath "$RUNNER_TEMP/MemoryWalk.xcarchive" -exportPath "$RUNNER_TEMP/MemoryWalkExport" -exportOptionsPlist ExportOptions.plist "${auth[@]}"
           test -s "$RUNNER_TEMP/MemoryWalkExport/MemoryWalk.ipa"
@@ -68,7 +83,7 @@ jobs:
           codesign -dv --verbose=4 "$app" 2>&1 | grep -Fx 'TeamIdentifier=AVSD5FH2VX'
           echo 'PASS signed IPA and bundle/team verification'
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then
-            python3 build_identity.py --verify "$app/Info.plist"
+            GITHUB_SHA="$MW_SOURCE_SHA" python3 build_identity.py --verify "$app/Info.plist"
           fi
           python3 - "$app" <<'PY'
           import plistlib, pathlib, subprocess, sys
