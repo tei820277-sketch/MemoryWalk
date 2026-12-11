@@ -204,7 +204,7 @@ final class TripStore {
         guard let store else { throw RecorderError(message:"Storage unavailable") }
         return try store.photos(id)
     }
-    func associatePhoto(tripID: String, assetID: String, time: Date, location: CLLocation?) throws {
+    func associatePhoto(tripID: String, assetID: String, time: Date, location: CLLocation?, allowTimeMatch: Bool = true) throws {
         guard let store, let trip = trips.first(where: { $0.id == tripID }), !assetID.isEmpty else { throw RecorderError(message:"Trip or photo unavailable") }
         let t = time.timeIntervalSince1970
         guard t.isFinite else { throw RecorderError(message:"Invalid photo time") }
@@ -212,7 +212,7 @@ final class TripStore {
         var method = "unknown"
         if let location, CLLocationCoordinate2DIsValid(location.coordinate) {
             coordinate = location.coordinate; method = "photo_gps"
-        } else if t >= trip.start, t <= (trip.end ?? Date().timeIntervalSince1970),
+        } else if allowTimeMatch, t >= trip.start, t <= (trip.end ?? Date().timeIntervalSince1970),
                   let p = trip.points.min(by: { abs($0.t-t) < abs($1.t-t) }),
                   abs(p.t-t) <= 15, p.accuracy <= 50, !p.gap,
                   !trip.points.contains(where: { $0.gap && $0.t > min(t,p.t) && $0.t <= max(t,p.t) }) {
