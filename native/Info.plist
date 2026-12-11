@@ -11,6 +11,9 @@
 <key>UILaunchScreen</key><dict/>
 <key>NSLocationWhenInUseUsageDescription</key><string>記錄您主動開始的旅行足跡。</string>
 <key>NSLocationAlwaysAndWhenInUseUsageDescription</key><string>在鎖屏或使用其他 App 時持續記錄您主動開始的旅程。</string>
+<key>NSCameraUsageDescription</key><string>拍攝旅程照片並建立足跡位置關聯。</string>
+<key>NSPhotoLibraryUsageDescription</key><string>讀取您授權的照片及拍攝位置，建立旅程索引。</string>
+<key>NSPhotoLibraryAddUsageDescription</key><string>將您拍攝的照片儲存至系統相簿。</string>
 <key>UIBackgroundModes</key><array><string>location</string></array>
 <key>UISupportedInterfaceOrientations</key><array><string>UIInterfaceOrientationPortrait</string><string>UIInterfaceOrientationPortraitUpsideDown</string><string>UIInterfaceOrientationLandscapeLeft</string><string>UIInterfaceOrientationLandscapeRight</string></array>
 <key>UISupportedInterfaceOrientations~ipad</key><array><string>UIInterfaceOrientationPortrait</string><string>UIInterfaceOrientationPortraitUpsideDown</string><string>UIInterfaceOrientationLandscapeLeft</string><string>UIInterfaceOrientationLandscapeRight</string></array>
