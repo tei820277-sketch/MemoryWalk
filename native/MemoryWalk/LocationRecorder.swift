@@ -120,6 +120,14 @@ final class TripStore {
             try execute("COMMIT")
         } catch { try? execute("ROLLBACK"); throw error }
     }
+    func setMarkerLocation(_ id: String, trip: String, coordinate: CLLocationCoordinate2D) throws {
+        guard CLLocationCoordinate2DIsValid(coordinate) else { throw RecorderError(message:"Invalid coordinate") }
+        try statement("UPDATE photo_markers SET lat=?,lon=?,method='manual' WHERE id=? AND trip=?") { s in
+            sqlite3_bind_double(s,1,coordinate.latitude); sqlite3_bind_double(s,2,coordinate.longitude)
+            bind(s,3,id); bind(s,4,trip); try done(s)
+            guard sqlite3_changes(db) == 1 else { throw RecorderError(message:"Marker missing") }
+        }
+    }
     func addPhoto(_ marker: PhotoMarker) throws {
         try statement("INSERT INTO photo_markers(id,trip,asset,t,lat,lon,method) SELECT ?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM trips WHERE id=?)") { s in
             bind(s,1,marker.id); bind(s,2,marker.trip); bind(s,3,marker.assetID)
@@ -203,6 +211,19 @@ final class TripStore {
     func photos(_ id: String) throws -> [PhotoMarker] {
         guard let store else { throw RecorderError(message:"Storage unavailable") }
         return try store.photos(id)
+    }
+    func markCurrentPosition() throws {
+        guard let store, status == "Recording", let id = activeID,
+              let p = trips.first(where: {$0.id == id})?.points.last,
+              abs(Date().timeIntervalSince1970-p.t) <= 5, p.accuracy <= 50, !p.gap else {
+            throw RecorderError(message:"目前沒有可靠定位，請稍後再試")
+        }
+        let key = UUID().uuidString
+        try store.addPhoto(PhotoMarker(id:key,trip:id,assetID:"pin:"+key,t:p.t,lat:p.lat,lon:p.lon,method:"manual_pin"))
+    }
+    func correctMarker(_ marker: PhotoMarker, coordinate: CLLocationCoordinate2D) throws {
+        guard let store else { throw RecorderError(message:"Storage unavailable") }
+        try store.setMarkerLocation(marker.id,trip:marker.trip,coordinate:coordinate)
     }
     func associatePhoto(tripID: String, assetID: String, time: Date, location: CLLocation?, allowTimeMatch: Bool = true) throws {
         guard let store, let trip = trips.first(where: { $0.id == tripID }), !assetID.isEmpty else { throw RecorderError(message:"Trip or photo unavailable") }
