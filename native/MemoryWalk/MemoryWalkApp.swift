@@ -21,6 +21,7 @@ struct TripExport: FileDocument {
 struct MemoryWalkApp: App {
     @StateObject private var recorder = LocationRecorder()
     @Environment(\.scenePhase) private var phase
+    @State private var page = 0
     @State private var selected: String?
     @State private var markers: [PhotoMarker] = []
     @State private var showCamera = false
@@ -87,12 +88,13 @@ struct MemoryWalkApp: App {
     }
     var body: some Scene {
         WindowGroup {
-            ScrollView {
-                VStack(alignment:.leading,spacing:12) {
-                    Text("拾光足跡").font(.largeTitle.bold())
-                    Text(recorder.status == "Recording" ? "記錄中" : recorder.status == "Ready" ? "待命" : recorder.status == "Saved" ? "已儲存" : recorder.status).font(.headline)
-                    Text("定位權限："+recorder.permission)
-                    if let error = recorder.readError { Text(error).foregroundStyle(.red) }
+            VStack(spacing:8) {
+                HStack {
+                    Text(["拾光足跡","旅程照片","歷史旅程","設定"][page]).font(.title2.bold())
+                    Spacer()
+                    Text(recorder.status == "Recording" ? "記錄中" : recorder.status == "Saved" ? "已儲存" : "待命").font(.caption)
+                }.padding(.horizontal)
+                if page == 0 {
                     if pure {
                         GeometryReader { geometry in
                             Canvas { context, size in
@@ -122,7 +124,7 @@ struct MemoryWalkApp: App {
                                     }
                                 }
                             }
-                        }.frame(height:280).background(Color(uiColor:.secondarySystemBackground))
+                        }.frame(maxWidth:.infinity,maxHeight:.infinity).background(Color(uiColor:.secondarySystemBackground))
                     } else {
                     Map(position:$camera) {
                         if let trip {
@@ -135,32 +137,29 @@ struct MemoryWalkApp: App {
                         }
                         ForEach(markers) { marker in
                             if let lat = marker.lat, let lon = marker.lon {
-                                Annotation("照片",coordinate:CLLocationCoordinate2D(latitude:lat,longitude:lon)) {
+                                Annotation(marker.assetID.hasPrefix("pin:") ? "地點標註" : "照片",coordinate:CLLocationCoordinate2D(latitude:lat,longitude:lon)) {
                                     Button { viewPhoto(marker) } label: { Image(systemName:marker.assetID.hasPrefix("pin:") ? "mappin" : "camera.fill").padding(8).background(.yellow,in:Circle()) }
                                 }
                             }
                         }
-                    }.frame(height:280)
+                    }.frame(maxWidth:.infinity,maxHeight:.infinity)
                     }
+
                     HStack {
                         Toggle("純足跡",isOn:$pure)
                         Toggle("跟隨",isOn:$follow)
                         Button("全圖") { follow = false; camera = .automatic }
-                    }.font(.caption)
+                    }.font(.caption).padding(.horizontal)
                     if let trip {
                         TimelineView(.periodic(from:.now,by:1)) { context in
-                            let elapsed = max(0,(trip.end ?? context.date.timeIntervalSince1970)-trip.start)
-                            Text(String(format:"%.2f km · %.0f 秒 · %d 點",trip.distance/1000,elapsed,trip.points.count)).font(.headline)
+                            let elapsed = Int(max(0,(trip.end ?? context.date.timeIntervalSince1970)-trip.start))
+                            Text(String(format:"%.2f km · %02d:%02d",trip.distance/1000,elapsed/60,elapsed%60)).font(.headline)
                         }
-                        Text("定位中斷標記：\(trip.points.filter { $0.gap }.count)")
-                        if let p = trip.points.last {
-                            Text("最後定位："+Date(timeIntervalSince1970:p.t).formatted(date:.omitted,time:.standard))
-                            Text(String(format:"水平精度：%.1f m",p.accuracy)).foregroundStyle(p.accuracy > 50 ? Color.orange : Color.primary)
-                            TimelineView(.periodic(from:.now,by:1)) { context in
-                                if trip.end == nil { Text("距最後定位：\(Int(max(0,context.date.timeIntervalSince1970-p.t))) 秒") }
-                            }
-                        } else { Text("尚無已儲存 GPS 點") }
                     }
+                } else {
+                    ScrollView {
+                        VStack(alignment:.leading,spacing:12) {
+                            if page == 1 {
                     if let trip {
                         HStack {
                             Button("拍照") {
@@ -176,7 +175,7 @@ struct MemoryWalkApp: App {
                         ForEach(markers) { marker in
                             HStack {
                                 Button { viewPhoto(marker) } label: {
-                                    Label(Date(timeIntervalSince1970:marker.t).formatted()+" · "+(marker.lat == nil ? "未定位" : marker.method),systemImage:marker.assetID.hasPrefix("pin:") ? "mappin" : "camera")
+                                    Label(Date(timeIntervalSince1970:marker.t).formatted()+" · "+(marker.lat == nil ? "未定位" : marker.method == "time_match" ? "依拍攝時間定位" : marker.method == "manual_pin" ? "手動位置標註" : marker.method == "manual" ? "手動修正" : marker.method == "photo_gps" ? "照片 GPS 定位" : "已定位"),systemImage:marker.assetID.hasPrefix("pin:") ? "mappin" : "camera")
                                 }
                                 Button("修正位置") {
                                     correcting = marker; latText = marker.lat.map { String($0) } ?? ""; lonText = marker.lon.map { String($0) } ?? ""
@@ -184,8 +183,8 @@ struct MemoryWalkApp: App {
                             }
                         }
                     }
-                    Button("允許定位") { recorder.requestPermission() }
-                    Button("允許背景定位") { recorder.requestAlwaysPermission() }
+
+                            } else if page == 2 {
                     Divider()
                     HStack {
                         Text("歷史旅程").font(.headline)
@@ -203,7 +202,7 @@ struct MemoryWalkApp: App {
                                 } label: { Image(systemName:selectedDeletes.contains(row.id) ? "checkmark.circle.fill" : "circle") }
                             }
                             Button {
-                                selected = row.id; camera = .automatic
+                                selected = row.id; camera = .automatic; page = 0
                             } label: {
                                 Text(Date(timeIntervalSince1970:row.start).formatted()+" · "+String(format:"%.2f km",row.distance/1000)+" · \(Int(max(0,(row.end ?? Date().timeIntervalSince1970)-row.start))) 秒 · \(row.points.count) 點")
                             }.disabled(recorder.activeID != nil)
@@ -211,6 +210,26 @@ struct MemoryWalkApp: App {
                             Button(role:.destructive) { pendingDelete = row.id } label: { Image(systemName:"trash") }.disabled(row.end == nil || busy)
                         }
                     }
+
+                            } else {
+                                Text("定位權限："+recorder.permission)
+                    if let trip {
+                        TimelineView(.periodic(from:.now,by:1)) { context in
+                            let elapsed = max(0,(trip.end ?? context.date.timeIntervalSince1970)-trip.start)
+                            Text(String(format:"%.2f km · %.0f 秒 · %d 點",trip.distance/1000,elapsed,trip.points.count)).font(.headline)
+                        }
+                        Text("定位中斷標記：\(trip.points.filter { $0.gap }.count)")
+                        if let p = trip.points.last {
+                            Text("最後定位："+Date(timeIntervalSince1970:p.t).formatted(date:.omitted,time:.standard))
+                            Text(String(format:"水平精度：%.1f m",p.accuracy)).foregroundStyle(p.accuracy > 50 ? Color.orange : Color.primary)
+                            TimelineView(.periodic(from:.now,by:1)) { context in
+                                if trip.end == nil { Text("距最後定位：\(Int(max(0,context.date.timeIntervalSince1970-p.t))) 秒") }
+                            }
+                        } else { Text("尚無已儲存 GPS 點") }
+                    }
+
+                    Button("允許定位") { recorder.requestPermission() }
+                    Button("允許背景定位") { recorder.requestAlwaysPermission() }
                     Button("匯出 GPS 診斷 JSON") {
                         recorder.refresh()
                         guard recorder.readError == nil else { return }
@@ -219,15 +238,40 @@ struct MemoryWalkApp: App {
                             exporting = true
                         } catch { exportError = error.localizedDescription }
                     }
-                    if let exportError { Text(exportError).foregroundStyle(.red) }
-                }.padding()
+
+                            }
+                        }.padding()
+                    }
+                }
+                if let error = recorder.readError { Text(error).foregroundStyle(.red).font(.caption) }
+                if let exportError { Text(exportError).foregroundStyle(.red).font(.caption) }
             }
             .safeAreaInset(edge:.bottom) {
-                HStack {
-                    Button(recorder.activeID == nil ? "開始記錄" : "恢復記錄") { recorder.startOrResume(); camera = .automatic }
-                        .buttonStyle(.borderedProminent).disabled(recorder.status == "Recording")
-                    Button("結束並儲存") { recorder.stop() }.buttonStyle(.bordered).disabled(recorder.activeID == nil || busy)
-                }.padding().frame(maxWidth:.infinity).background(.regularMaterial)
+                VStack(spacing:8) {
+                    HStack {
+                        Button(recorder.activeID == nil ? "開始記錄" : "恢復記錄") { recorder.startOrResume(); camera = .automatic; page = 0 }
+                            .buttonStyle(.borderedProminent).disabled(recorder.status == "Recording")
+                        Button("結束並儲存") { recorder.stop() }.buttonStyle(.bordered).disabled(recorder.activeID == nil || busy)
+                    }
+                    HStack {
+                        Button { page = 0 } label: { Label("足跡",systemImage:"map") }
+                        Spacer()
+                        Button { page = 1 } label: { Label("照片",systemImage:"photo") }
+                        Spacer()
+                        Button {
+                            guard let trip, UIImagePickerController.isSourceTypeAvailable(.camera) else { return }
+                            photoTrip = trip.id; showCamera = true
+                        } label: { Image(systemName:"camera.fill").font(.title2).padding(10).background(Color.accentColor,in:Circle()).foregroundStyle(.white).accessibilityLabel("拍照") }.disabled(busy || trip == nil)
+                        Spacer()
+                        Button { page = 2 } label: { Label("旅程",systemImage:"clock") }
+                        Spacer()
+                        Button { page = 3 } label: { Label("設定",systemImage:"gearshape") }
+                    }.labelStyle(.iconOnly).padding(.horizontal)
+                    Button("位置標註") {
+                        do { try recorder.markCurrentPosition(); reloadMarkers() }
+                        catch { exportError = String(describing:error) }
+                    }.disabled(recorder.status != "Recording" || busy)
+                }.padding(8).frame(maxWidth:.infinity).background(.regularMaterial)
             }
             .task(id:trip?.id) { reloadMarkers() }
             .onChange(of:recorder.lastFix) { _,_ in followLatest() }
