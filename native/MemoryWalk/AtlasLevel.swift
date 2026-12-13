@@ -16,6 +16,31 @@ struct AtlasLevel: Identifiable, Equatable {
         }
         return result
     }
+    // Keep the complete address for searching. Navigation stops at the city.
+    static func route(_ address: [AtlasLevel]) -> [AtlasLevel] {
+        guard let first = address.first else { return [] }
+        if ["台灣","臺灣","Taiwan"].contains(first.name) {
+            var path = [AtlasLevel(name:"台灣",meters:2400000)]
+            if let city = address.dropFirst().first(where: { $0.name.hasSuffix("市") || $0.name.hasSuffix("縣") }) {
+                path.append(AtlasLevel(name:city.name.replacingOccurrences(of:"台",with:"臺"),meters:30000))
+            }
+            return path
+        }
+        var path = address.filter { $0.meters >= 30000 }
+        if let i = path.firstIndex(where: { $0.name.hasSuffix("市") && $0.meters != 2400000 }),
+           path.dropFirst(i+1).allSatisfy({ $0.name.hasSuffix("區") || $0.name.hasSuffix("区") }) {
+            path = Array(path.prefix(i)) + [AtlasLevel(name:path[i].name,meters:30000)]
+        }
+        return path
+    }
+    static func place(_ options:[String?], address:[String]) -> String {
+        for case let raw? in options {
+            let value = raw.trimmingCharacters(in:.whitespacesAndNewlines)
+            if !value.isEmpty && !address.contains(value) &&
+                !["台灣島","臺灣島","Taiwan Island","台灣","臺灣"].contains(value) { return value }
+        }
+        return address.last.map { $0 + "附近" } ?? "待辨識地點"
+    }
     static func initial(_ levels: [AtlasLevel]) -> AtlasLevel? {
         levels.last(where: { $0.meters >= 30000 }) ?? levels.last
     }

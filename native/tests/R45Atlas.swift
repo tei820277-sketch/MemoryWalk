@@ -20,4 +20,17 @@ for i in areas.indices { areas[i].path = ["台灣",i == 0 ? "新北市" : "台�
 precondition(AtlasSpot.regions(areas,prefix:[]).count == 1)
 precondition(AtlasSpot.regions(areas,prefix:["台灣"]).count == 2)
 precondition(AtlasSpot.regions(areas,prefix:["台灣","台北市"]).count == 6)
+
+let nearby = AtlasSpot.group([v("walk",9,25,"a"),v("walk",8,25.00045,"b")])
+precondition(nearby.count == 2)
+precondition(AtlasSpot.regions(nearby,prefix:[]).isEmpty)
+var mixed = nearby
+mixed[0].path = ["台灣","臺北市"]
+mixed[0].scales = [2400000,30000]
+precondition(AtlasSpot.regions(mixed,prefix:[]).map { $0.title } == ["台灣"])
+mixed[1].path = mixed[0].path
+mixed[1].scales = mixed[0].scales
+let cities = AtlasSpot.regions(mixed,prefix:["台灣"])
+precondition(cities.count == 1 && cities[0].visits.count == 1)
+precondition(cities[0].scales.last == 30000)
 print("PASS pages 0-7, grouping, visits, fallback, geography")

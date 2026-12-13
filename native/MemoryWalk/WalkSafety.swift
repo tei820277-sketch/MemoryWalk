@@ -11,6 +11,8 @@ struct FixGate {
 struct AtlasName: Codable, Equatable {
     let path: [String]
     let label: String
+    var scales: [Double]? = nil
+    var address: [String]? = nil
 }
 
 struct AtlasNameCache {

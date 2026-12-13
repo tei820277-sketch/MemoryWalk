@@ -24,24 +24,27 @@ struct AtlasShelf: View {
     @Binding var page: Int
     @State private var browse = false
     @State private var search = ""
+    @State private var pendingOnly = false
     private var results: [AtlasSpot] {
-        all.filter { search.isEmpty || ([$0.title]+$0.path).joined(separator:" ").localizedCaseInsensitiveContains(search) }
+        all.filter { spot in
+            (!pendingOnly || spot.path.isEmpty) &&
+            (search.isEmpty || ([spot.title]+spot.address+spot.path).joined(separator:" ").localizedCaseInsensitiveContains(search))
+        }
     }
     var body: some View {
         let pages = AtlasSpot.pages(spots)
         VStack(spacing:3) {
             HStack {
-                Text("去過的地方").font(.headline)
-                Spacer()
+                Text("去過的地方").font(.headline).lineLimit(1).minimumScaleFactor(0.75)
+                Spacer(minLength:4)
                 if pages.count > 1 {
-                    if pages.count <= 7 {
-                        ForEach(pages.indices,id:\.self) { i in
-                            Circle().fill(Color.green.opacity(page == i ? 1 : 0.22)).frame(width:7,height:7)
-                        }
-                    }
                     Text("\(min(page+1,pages.count))/\(pages.count)").font(.caption)
                 }
-                Button("查看全部") { search = ""; browse = true }.font(.caption.bold())
+                Button("查看全部") { pendingOnly = false; search = ""; browse = true }.font(.caption.bold())
+            }
+            let pending = all.filter { $0.path.isEmpty }.count
+            if pending > 0 {
+                Button("待辨識地點（\(pending)）") { pendingOnly = true; search = ""; browse = true }.font(.caption)
             }
             if spots.isEmpty {
                 Text("此範圍尚無已定位的旅程").font(.caption).padding(.vertical,6)
@@ -53,7 +56,7 @@ struct AtlasShelf: View {
                                 Button { choose(item) } label: {
                                     VStack(spacing:1) {
                                         AtlasCover(spot:item)
-                                        Text(item.title).font(.caption.bold()).lineLimit(1)
+                                        Text(item.title).font(.caption.bold()).lineLimit(1).minimumScaleFactor(0.72)
                                         Text("\(item.visits.count) 趟旅程").font(.caption2)
                                     }.frame(maxWidth:.infinity)
                                 }
@@ -78,13 +81,13 @@ struct AtlasShelf: View {
                             AtlasCover(spot:spot)
                             VStack(alignment:.leading) {
                                 Text(spot.title)
-                                Text(spot.path.joined(separator:" · ")).font(.caption)
+                                Text((spot.address.isEmpty ? spot.path : spot.address).joined(separator:" · ")).font(.caption)
                                 Text("\(spot.visits.count) 趟旅程").font(.caption)
                             }
                         }
                     }
                 }.searchable(text:$search,prompt:"搜尋地名或行政區")
-                    .navigationTitle("所有地點")
+                    .navigationTitle(pendingOnly ? "待辨識地點" : "所有地點")
                     .toolbar { Button("完成") { browse = false } }
             }
         }

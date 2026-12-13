@@ -12,13 +12,13 @@ import CoreLocation
     private let coder = CLGeocoder()
     @Published var scope: [String]? = []
     @Published var viewport: MKCoordinateRegion?
-    var names = [String:([String],String)]()
+    var names = [String:AtlasName]()
     func focus(_ item: AtlasSpot) {
         cancel()
         anchor = item.first.location.coordinate
         let region = item.id.hasPrefix("region:")
         scope = region ? item.path : nil
-        levels = item.path.enumerated().map { AtlasLevel(name:$0.element,meters:Double([2400000,450000,110000,30000,6000][min($0.offset,4)])) }
+        levels = zip(item.path,item.scales).map { AtlasLevel(name:$0.0,meters:$0.1) }
         title = item.title
         let meters = region ? levels.last?.meters ?? 30000 : 700
         camera = .region(MKCoordinateRegion(center:item.first.location.coordinate,latitudinalMeters:meters,longitudinalMeters:meters))
@@ -51,16 +51,24 @@ import CoreLocation
         coder.cancelGeocode()
         message = ""
     }
-    func world() {
+    func world(_ point: CLLocationCoordinate2D? = nil) {
         cancel()
         scope = []
         title = "世界足跡"
-        camera = .rect(.world)
+        levels = []
+        let center = point ?? anchor ?? CLLocationCoordinate2D(latitude:23.5,longitude:121)
+        camera = .region(MKCoordinateRegion(center:center,span:MKCoordinateSpan(latitudeDelta:110,longitudeDelta:350)))
     }
     func zoom(_ name:String, meters:Double) {
         guard let anchor else { return }
         cancel()
-        scope = nil
+        if let i = levels.firstIndex(where:{ $0.name == name }) {
+            levels = Array(levels.prefix(i+1))
+            scope = levels.map { $0.name }
+        } else {
+            levels = []
+            scope = nil
+        }
         title = name
         camera = .region(MKCoordinateRegion(center:anchor,latitudinalMeters:meters,longitudinalMeters:meters))
     }
@@ -130,10 +138,12 @@ import CoreLocation
                     message = "找不到地點，請輸入完整地名。"; return
                 }
                 anchor = coordinate
-                levels = AtlasLevel.levels(country:p.country,region:p.administrativeArea,county:p.subAdministrativeArea,city:p.locality,district:p.subLocality)
+                levels = AtlasLevel.route(AtlasLevel.levels(country:p.country,region:p.administrativeArea,county:p.subAdministrativeArea,city:p.locality,district:p.subLocality))
+                if move {
+                    scope = p.country != nil && levels.last?.meters == 30000 ? levels.map { $0.name } : nil
+                }
                 title = AtlasLevel.initial(levels)?.name ?? search ?? "目前區域"
                 if move && search != nil {
-                    scope = nil
                     camera = .region(MKCoordinateRegion(center:coordinate,latitudinalMeters:30000,longitudinalMeters:30000))
                     query = ""
                 }
@@ -162,8 +172,41 @@ struct CityHome: View {
                 min(delta,360-delta) <= area.span.longitudeDelta/2
         }
     }
+    private struct Pin: Identifiable {
+        let id: String
+        var entries: [AtlasSpot]
+    }
+    // Visual grouping only. Never merge trip IDs or persisted locations.
+    private func pins(_ size:CGSize) -> [Pin] {
+        var groups = [Pin]()
+        var buckets = [String:Int]()
+        let region = atlas.viewport
+        for spot in visible {
+            var key = spot.id
+            if let r = region, r.span.longitudeDelta > 0, r.span.latitudeDelta > 0 {
+                var dx = spot.first.lon - r.center.longitude
+                if dx > 180 { dx -= 360 }
+                if dx < -180 { dx += 360 }
+                let x = dx / r.span.longitudeDelta * Double(size.width)
+                let y = (spot.first.lat-r.center.latitude) / r.span.latitudeDelta * Double(size.height)
+                key = "\((x/62).rounded() + 0):\((y/48).rounded() + 0)"
+            }
+            if let i = buckets[key] { groups[i].entries.append(spot) }
+            else {
+                buckets[key] = groups.count
+                groups.append(Pin(id:key,entries:[spot]))
+            }
+        }
+        return groups
+    }
+    private func showWorld() {
+        focusedID = nil
+        shelfPage = 0
+        atlas.world(spots.first?.first.location.coordinate)
+    }
     private func choose(_ item: AtlasSpot) {
         atlas.focus(item)
+        shelfPage = 0
         focusedID = item.id.hasPrefix("region:") ? nil : item.id
     }
     private func loadPlaces() async {
@@ -171,23 +214,37 @@ struct CityHome: View {
             let visits = try recorder.atlasVisits()
             var list = await AtlasLoader.prepare(visits)
             guard !Task.isCancelled else { return }
-            let cache = AtlasNameCache(root:FileManager.default.urls(for:.cachesDirectory,in:.userDomainMask)[0].appendingPathComponent("AtlasNames-v1"))
+            let root = FileManager.default.urls(for:.cachesDirectory,in:.userDomainMask)[0]
+            let legacy = AtlasNameCache(root:root.appendingPathComponent("AtlasNames-v1"))
+            let cache = AtlasNameCache(root:root.appendingPathComponent("AtlasNames-v2"))
             let missing = list.map { $0.id }.filter { atlas.names[$0] == nil }
             let disk = await Task.detached {
-                missing.compactMap { key in cache.read(key).map { (key,$0) } }
+                missing.compactMap { key in (cache.read(key) ?? legacy.read(key)).map { (key,$0) } }
             }.value
             try Task.checkCancellation()
-            for (key,value) in disk { atlas.names[key] = (value.path,value.label) }
+            for (key,value) in disk { atlas.names[key] = value }
             for i in list.indices {
                 if let cached = atlas.names[list[i].id] {
-                    list[i].path = cached.0
-                    list[i].label = cached.1
+                    if let scales = cached.scales {
+                        list[i].path = cached.path
+                        list[i].scales = scales
+                        list[i].address = cached.address ?? cached.path
+                        list[i].label = cached.label
+                    } else {
+                        list[i].address = cached.path
+                        list[i].label = AtlasLevel.place([cached.label],address:cached.path)
+                        if let first = cached.path.first, ["台灣","臺灣"].contains(first) {
+                            let route = AtlasLevel.route(cached.path.map { AtlasLevel(name:$0,meters:30000) })
+                            list[i].path = route.map { $0.name }
+                            list[i].scales = route.map { $0.meters }
+                        }
+                    }
                 }
             }
             spots = list
             history = nil
             let geocoder = CLGeocoder()
-            var pending = Set(list.indices.filter { list[$0].label.isEmpty })
+            var pending = Set(list.indices.filter { atlas.names[list[$0].id]?.scales == nil })
             let lookup = Dictionary(uniqueKeysWithValues:list.indices.map { (list[$0].id,$0) })
             var failures = 0, networkFailures = 0
             while !pending.isEmpty {
@@ -202,13 +259,20 @@ struct CityHome: View {
                 try Task.checkCancellation()
                 networkFailures = 0
                 guard let p = marks.first else { failures += 1; continue }
-                let path = AtlasLevel.levels(country:p.country,region:p.administrativeArea,county:p.subAdministrativeArea,city:p.locality,district:p.subLocality).map(\.name)
-                let name = p.areasOfInterest?.first ?? p.name ?? path.last ?? list[i].title
-                list[i].path = path
+                let fields = AtlasLevel.levels(country:p.country,region:p.administrativeArea,county:p.subAdministrativeArea,city:p.locality,district:p.subLocality)
+                let route = AtlasLevel.route(fields)
+                guard let country = p.country, !country.isEmpty, !route.isEmpty else { failures += 1; continue }
+                let address = fields.map { $0.name }
+                let street = p.thoroughfare.map { $0 + (p.subThoroughfare ?? "") }
+                let name = AtlasLevel.place((p.areasOfInterest ?? []).map { Optional($0) } + [street,p.name],address:address)
+                list[i].path = route.map { $0.name }
+                list[i].scales = route.map { $0.meters }
+                list[i].address = address
                 list[i].label = name
-                atlas.names[list[i].id] = (path,name)
                 spots = list
-                try cache.write(AtlasName(path:path,label:name),key:list[i].id)
+                let entry = AtlasName(path:list[i].path,label:name,scales:list[i].scales,address:address)
+                atlas.names[list[i].id] = entry
+                try cache.write(entry,key:list[i].id)
                 } catch {
                     try Task.checkCancellation()
                     failures += 1
@@ -236,31 +300,53 @@ struct CityHome: View {
                 Button { editing = false; atlas.search() } label: { Image(systemName:"magnifyingglass") }
                     .accessibilityLabel("搜尋城市")
             }.padding(.horizontal)
-            ScrollView(.horizontal,showsIndicators:false) {
+            ScrollViewReader { reader in
+                ScrollView(.horizontal,showsIndicators:false) {
                 HStack {
-                    Button("世界") { atlas.world() }
+                    Button("世界") { showWorld() }
                     ForEach(atlas.levels) { level in
                         Image(systemName:"chevron.right").font(.caption2)
-                        Button(level.name) { atlas.zoom(level.name,meters:level.meters) }
-                            .fontWeight(atlas.title == level.name ? .bold : .regular)
+                        Button(level.name) { focusedID = nil; atlas.zoom(level.name,meters:level.meters) }
+                            .fontWeight(atlas.title == level.name ? .bold : .regular).id(level.id)
                     }
                 }.padding(.horizontal)
-            }
-            if !atlas.message.isEmpty { Text(atlas.message).font(.caption).padding(.horizontal) }
-            Map(position:$atlas.camera,interactionModes:[.pan,.zoom]) {
-                UserAnnotation()
-                ForEach(visible) { item in
-                    Annotation("",coordinate:item.first.location.coordinate) {
-                        Button { choose(item) } label: {
-                            HStack(spacing:2) {
-                                Image(systemName:item.cover == nil ? "flag.fill" : "photo.fill")
-                                if item.items.count > 1 { Text(String(item.items.count)).font(.caption2.bold()) }
-                            }.foregroundStyle(.white).padding(6).background(green,in:Capsule())
-                        }.accessibilityLabel(item.title)
-                    }
+                }
+                .onChange(of:atlas.levels) { _,levels in
+                    if let last = levels.last { reader.scrollTo(last.id,anchor:.trailing) }
                 }
             }
-            .onMapCameraChange(frequency:.onEnd) { info in atlas.moved(info.region) }
+            if !atlas.message.isEmpty { Text(atlas.message).font(.caption).padding(.horizontal) }
+            GeometryReader { proxy in
+                Map(position:$atlas.camera,interactionModes:[.pan,.zoom]) {
+                    UserAnnotation()
+                    ForEach(pins(proxy.size)) { pin in
+                        let item = pin.entries[0]
+                        Annotation("",coordinate:item.first.location.coordinate) {
+                            if pin.entries.count == 1 {
+                                Button { choose(item) } label: {
+                                    HStack(spacing:2) {
+                                        Image(systemName:item.cover == nil ? "flag.fill" : "photo.fill")
+                                        if item.visits.count > 1 { Text(String(item.visits.count)).font(.caption2.bold()) }
+                                    }.foregroundStyle(.white).padding(6).background(green,in:Capsule())
+                                }.accessibilityLabel(item.title)
+                            } else {
+                                Menu {
+                                    ForEach(pin.entries) { entry in
+                                        Button("\(entry.title) · \(entry.visits.count) 趟旅程") { choose(entry) }
+                                    }
+                                } label: {
+                                    Label(String(pin.entries.count),systemImage:"square.stack.3d.up.fill")
+                                        .font(.caption.bold()).foregroundStyle(.white).padding(8).background(green,in:Capsule())
+                                }.accessibilityLabel("\(pin.entries.count) 個地點")
+                            }
+                        }
+                    }
+                }
+                .onMapCameraChange(frequency:.onEnd) { info in
+                    if atlas.camera.positionedByUser { focusedID = nil }
+                    atlas.moved(info.region)
+                }
+            }
             .overlay(alignment:.bottom) {
                 if let item = visible.first(where:{ $0.id == focusedID }) {
                     Button { history = item } label: {
@@ -276,12 +362,12 @@ struct CityHome: View {
                 AtlasHistory(spot:item) { id in history = nil; showTrip(id) }
             }
             HStack {
-                Button { atlas.world() } label: { Label("世界足跡",systemImage:"globe.asia.australia") }
+                Button { showWorld() } label: { Label("世界足跡",systemImage:"globe.asia.australia") }
                 Spacer()
-                Button { atlas.locate() } label: { Label("我的位置",systemImage:"location.fill") }
+                Button { focusedID = nil; atlas.locate() } label: { Label("我的位置",systemImage:"location.fill") }
                 Spacer()
                 Button(action:album) { Label("我的相簿",systemImage:"photo") }
-            }.font(.subheadline).padding(.horizontal).padding(.bottom,8)
+            }.font(.caption.bold()).lineLimit(1).minimumScaleFactor(0.75).padding(.horizontal).padding(.bottom,8)
         }
         .foregroundStyle(green).tint(green)
         .background(Color(red:1,green:0.98,blue:0.93))
