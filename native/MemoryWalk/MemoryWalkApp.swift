@@ -32,6 +32,8 @@ struct MemoryWalkApp: App {
     @State private var selectedDeletes: Set<String> = []
     @State private var confirmBatch = false
     @State private var preview: UIImage?
+    @State private var reviewTrip: RecordedTrip?
+    @State private var video: PhotoMarker?
     @State private var showPreview = false
     @State private var busy = false
     @State private var follow = true
@@ -60,6 +62,7 @@ struct MemoryWalkApp: App {
     }
     private func viewPhoto(_ marker: PhotoMarker) {
         if marker.assetID.hasPrefix("pin:") { correcting = marker; latText = marker.lat.map { String($0) } ?? ""; lonText = marker.lon.map { String($0) } ?? ""; return }
+        if marker.kind == .video { video = marker; return }
         guard let asset = PhotoLibrary.asset(marker.assetID) else { exportError = "照片不可存取，請檢查相簿權限"; return }
         let options = PHImageRequestOptions()
         options.deliveryMode = .highQualityFormat
@@ -138,8 +141,8 @@ struct MemoryWalkApp: App {
                         }
                         ForEach(markers) { marker in
                             if let lat = marker.lat, let lon = marker.lon {
-                                Annotation(marker.assetID.hasPrefix("pin:") ? "地點標註" : "照片",coordinate:CLLocationCoordinate2D(latitude:lat,longitude:lon)) {
-                                    Button { viewPhoto(marker) } label: { Image(systemName:marker.assetID.hasPrefix("pin:") ? "mappin" : "camera.fill").padding(8).background(.yellow,in:Circle()) }
+                                Annotation(marker.assetID.hasPrefix("pin:") ? "地點標註" : (marker.kind == .video ? "影片" : "照片"),coordinate:CLLocationCoordinate2D(latitude:lat,longitude:lon)) {
+                                    Button { viewPhoto(marker) } label: { Image(systemName:marker.assetID.hasPrefix("pin:") ? "mappin" : (marker.kind == .video ? "play.circle.fill" : "camera.fill")).padding(8).background(.yellow,in:Circle()) }
                                 }
                             }
                         }
@@ -173,12 +176,13 @@ struct MemoryWalkApp: App {
                             }.disabled(recorder.status != "Recording" || busy)
                             PhotosPicker(selection:$photoItems,maxSelectionCount:10,matching:.images) { Text("匯入照片") }.disabled(busy)
                         }
+                        if trip.end != nil { Button("比對旅程照片與影片") { reviewTrip = trip } }
                         ForEach(markers) { marker in
                             HStack {
                                 Button { viewPhoto(marker) } label: {
                                     HStack {
                                         MarkerThumbnail(assetID:marker.assetID)
-                                    Label(Date(timeIntervalSince1970:marker.t).formatted()+" · "+(marker.lat == nil ? "未定位" : marker.method == "time_match" ? "依拍攝時間定位" : marker.method == "manual_pin" ? "手動位置標註" : marker.method == "manual" ? "手動修正" : marker.method == "photo_gps" ? "照片 GPS 定位" : "已定位"),systemImage:marker.assetID.hasPrefix("pin:") ? "mappin" : "camera")
+                                    Label(Date(timeIntervalSince1970:marker.t).formatted()+" · "+(marker.lat == nil ? "未定位" : marker.method == "time_match" ? "依拍攝時間定位" : marker.method == "manual_pin" ? "手動位置標註" : marker.method == "manual" ? "手動修正" : marker.method == "photo_gps" ? "照片 GPS 定位" : "已定位"),systemImage:marker.assetID.hasPrefix("pin:") ? "mappin" : (marker.kind == .video ? "play.circle" : "camera"))
                                     }
                                 }
                                 Button("修正位置") {
@@ -266,7 +270,13 @@ struct MemoryWalkApp: App {
                     HStack {
                         Button(recorder.activeID == nil ? "開始記錄" : "恢復記錄") { recorder.startOrResume(); camera = .automatic; page = 0 }
                             .buttonStyle(.borderedProminent).disabled(recorder.status == "Recording")
-                        Button("結束並儲存") { recorder.stop() }.buttonStyle(.bordered).disabled(recorder.activeID == nil || busy)
+                        Button("結束並儲存") {
+                            guard let id = recorder.activeID else { return }
+                            recorder.stop()
+                            guard recorder.activeID == nil else { return }
+                            selected = id
+                            reviewTrip = recorder.trips.first { $0.id == id && $0.end != nil }
+                        }.buttonStyle(.bordered).disabled(recorder.activeID == nil)
                     }
                     HStack {
                         Button { page = 0 } label: { Label("足跡",systemImage:"map") }
@@ -291,6 +301,10 @@ struct MemoryWalkApp: App {
             .task(id:trip?.id) { reloadMarkers() }
             .onChange(of:recorder.lastFix) { _,_ in followLatest() }
             .onChange(of:follow) { _,_ in followLatest() }
+            .sheet(item:$reviewTrip,onDismiss:{ reloadMarkers() }) { saved in
+                TripMediaReview(trip:saved,recorder:recorder)
+            }
+            .sheet(item:$video) { marker in TripVideo(marker:marker) }
             .sheet(item:$correcting) { marker in
                 MarkerPositionEditor(marker:marker, fallback:trip?.points.last.map { CLLocationCoordinate2D(latitude:$0.lat,longitude:$0.lon) }) { coordinate in
                     do { try recorder.correctMarker(marker,coordinate:coordinate); reloadMarkers(); correcting = nil; return true }
@@ -347,7 +361,7 @@ struct MemoryWalkApp: App {
     }
 }
 
-private struct MarkerThumbnail: View {
+struct MarkerThumbnail: View {
     let assetID: String
     @State private var image: UIImage?
     @State private var request: PHImageRequestID?

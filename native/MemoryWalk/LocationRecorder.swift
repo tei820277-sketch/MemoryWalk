@@ -298,6 +298,12 @@ final class TripStore {
         guard let store else { throw RecorderError(message:"Storage unavailable") }
         try store.setMarkerLocation(marker.id,trip:marker.trip,coordinate:coordinate)
     }
+    func addReviewedMedia(_ marker: PhotoMarker) throws {
+        guard let store, marker.kind != .pin, !marker.assetID.hasPrefix("pin:"),
+              let trip = trips.first(where: { $0.id == marker.trip }), let end = trip.end,
+              marker.t >= trip.start, marker.t <= end else { throw RecorderError(message:"Invalid media association") }
+        try store.addPhoto(marker)
+    }
     func associatePhoto(tripID: String, assetID: String, time: Date, location: CLLocation?, allowTimeMatch: Bool = true) throws {
         guard let store, let trip = trips.first(where: { $0.id == tripID }), !assetID.isEmpty else { throw RecorderError(message:"Trip or photo unavailable") }
         let t = time.timeIntervalSince1970

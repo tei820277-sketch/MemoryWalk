@@ -1,0 +1,41 @@
+name: R4-2 unsigned media check
+on:
+  push:
+    branches: [r4-2-media-isolated]
+    paths: [.github/workflows/r42-unsigned.yml]
+permissions:
+  contents: read
+jobs:
+  compile:
+    runs-on: macos-15
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Select iOS 26 SDK
+        run: |
+          set -euo pipefail
+          xcode=$(find /Applications -maxdepth 1 -name 'Xcode_26*.app' | sort | tail -1)
+          test -n "$xcode"
+          echo "DEVELOPER_DIR=$xcode/Contents/Developer" >> "$GITHUB_ENV"
+          DEVELOPER_DIR="$xcode/Contents/Developer" xcrun --sdk iphoneos --show-sdk-version
+      - name: Generate project
+        working-directory: native
+        run: |
+          command -v xcodegen || brew install xcodegen
+          python3 build_identity.py
+          xcodegen generate
+      - name: Compile unsigned iOS application
+        working-directory: native
+        run: |
+          set -o pipefail
+          xcodebuild -project MemoryWalk.xcodeproj -scheme MemoryWalk -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
+      - name: Swift media matching fixtures
+        run: |
+          set -euo pipefail
+          tmp=$(mktemp -d)
+          sed '/^final class TripStore/,$d' native/MemoryWalk/LocationRecorder.swift > "$tmp/Models.swift"
+          cp native/tests/R42Media.swift "$tmp/main.swift"
+          xcrun --sdk macosx swiftc -swift-version 5 "$tmp/Models.swift" native/MemoryWalk/MediaMatch.swift "$tmp/main.swift" -o "$tmp/check"
+          "$tmp/check"
