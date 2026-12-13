@@ -32,6 +32,35 @@ struct MemoryWalkApp: App {
     @State private var selectedDeletes: Set<String> = []
     @State private var confirmBatch = false
     @State private var preview: UIImage?
+    @StateObject private var libraryObserver = LibraryObserver()
+    @State private var removing: PhotoMarker?
+    @State private var thumbnailRevision = 0
+    private func syncLibrary() async {
+        guard PHPhotoLibrary.authorizationStatus(for:.readWrite) == .authorized else {
+            UserDefaults.standard.removeObject(forKey:LibraryDelta.key)
+            thumbnailRevision += 1
+            preview = nil; showPreview = false; video = nil
+            return
+        }
+        libraryObserver.start()
+        let previous = UserDefaults.standard.data(forKey:LibraryDelta.key)
+        do {
+            let (deleted, next, reset) = try await LibraryDelta.read(previous)
+            guard !Task.isCancelled, PHPhotoLibrary.authorizationStatus(for:.readWrite) == .authorized,
+                  UserDefaults.standard.data(forKey:LibraryDelta.key) == previous else { return }
+            try recorder.clearDeletedMedia(deleted)
+            UserDefaults.standard.set(next,forKey:LibraryDelta.key)
+            if reset { exportError = "圖庫變更紀錄不完整，已保留既有標記。" }
+            if !deleted.isEmpty {
+                preview = nil; showPreview = false
+                if let playing = video, deleted.contains(playing.assetID) { video = nil }
+            }
+            thumbnailRevision += 1
+            reloadMarkers()
+        } catch {
+            if !Task.isCancelled { exportError = "圖庫同步暫停，既有標記已保留。" }
+        }
+    }
     @State private var reviewTrip: RecordedTrip?
     @State private var video: PhotoMarker?
     @State private var showPreview = false
@@ -181,8 +210,13 @@ struct MemoryWalkApp: App {
                             HStack {
                                 Button { viewPhoto(marker) } label: {
                                     HStack {
-                                        MarkerThumbnail(assetID:marker.assetID)
+                                        MarkerThumbnail(assetID:marker.assetID).id(thumbnailRevision)
                                     Label(Date(timeIntervalSince1970:marker.t).formatted()+" · "+(marker.lat == nil ? "未定位" : marker.method == "time_match" ? "依拍攝時間定位" : marker.method == "manual_pin" ? "手動位置標註" : marker.method == "manual" ? "手動修正" : marker.method == "photo_gps" ? "照片 GPS 定位" : "已定位"),systemImage:marker.assetID.hasPrefix("pin:") ? "mappin" : (marker.kind == .video ? "play.circle" : "camera"))
+                                    }
+                                }
+                                if marker.kind != .pin {
+                                    Button(role:.destructive) { removing = marker } label: {
+                                        Image(systemName:"minus.circle").accessibilityLabel("從此旅程移除")
                                     }
                                 }
                                 Button("修正位置") {
@@ -298,10 +332,20 @@ struct MemoryWalkApp: App {
                     }.disabled(recorder.status != "Recording" || busy)
                 }.padding(8).frame(maxWidth:.infinity).background(.regularMaterial)
             }
-            .task(id:trip?.id) { reloadMarkers() }
+            .task(id:trip?.id) { reloadMarkers(); await syncLibrary() }
+            .task(id:libraryObserver.generation) {
+                if libraryObserver.generation > 0 { await syncLibrary() }
+            }
+            .confirmationDialog("僅從這趟旅程移除？",isPresented:Binding(get:{removing != nil},set:{if !$0 { removing = nil }}),presenting:removing) { item in
+                Button("移除並排除自動加入",role:.destructive) {
+                    do { try recorder.exclude(item); reloadMarkers() }
+                    catch { exportError = "無法移除影像，請重新確認。" }
+                }
+                Button("取消",role:.cancel) {}
+            } message: { _ in Text("手機原檔、其他旅程與 GPS 軌跡均保留。") }
             .onChange(of:recorder.lastFix) { _,_ in followLatest() }
             .onChange(of:follow) { _,_ in followLatest() }
-            .sheet(item:$reviewTrip,onDismiss:{ reloadMarkers() }) { saved in
+            .sheet(item:$reviewTrip,onDismiss:{ reloadMarkers(); Task { await syncLibrary() } }) { saved in
                 TripMediaReview(trip:saved,recorder:recorder)
             }
             .sheet(item:$video) { marker in TripVideo(marker:marker) }
@@ -353,7 +397,7 @@ struct MemoryWalkApp: App {
                 }
                 Button("取消",role:.cancel) { pendingDelete = nil }
             }
-            .onChange(of:phase) { _,new in if new == .active { recorder.refresh() } }
+            .onChange(of:phase) { _,new in if new == .active { recorder.refresh(); Task { await syncLibrary() } } }
             .fileExporter(isPresented:$exporting,document:document,contentType:.json,defaultFilename:"MemoryWalk-native-diagnostics") { result in
                 if case .failure(let error) = result { exportError = error.localizedDescription }
             }

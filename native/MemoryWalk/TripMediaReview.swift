@@ -42,6 +42,8 @@ struct TripMediaReview: View {
     @State private var rows = [MediaMatch]()
     @State private var chosen = Set<String>()
     @State private var notice = "正在比對影像…"
+    @State private var excluded = Set<String>()
+    @State private var showExcluded = false
     @State private var limited = false
 
     var body: some View {
@@ -49,7 +51,11 @@ struct TripMediaReview: View {
             List {
                 Text(notice)
                 if limited { Text("僅比對已授權的影像").foregroundStyle(.secondary) }
-                ForEach(rows) { row in
+                if rows.contains(where: { excluded.contains($0.id) }) {
+                    Toggle("顯示已移除項目，可手動加回",isOn:$showExcluded)
+                        .onChange(of:showExcluded) { _, show in if !show { chosen.subtract(excluded) } }
+                }
+                ForEach(rows.filter { showExcluded || !excluded.contains($0.id) }) { row in
                     Button {
                         if !chosen.insert(row.id).inserted { chosen.remove(row.id) }
                     } label: {
@@ -58,7 +64,7 @@ struct TripMediaReview: View {
                             VStack(alignment:.leading) {
                                 Text(row.marker.kind == .video ? "影片" : "照片")
                                 Text(Date(timeIntervalSince1970:row.marker.t),style:.time)
-                                Text(row.reason).font(.caption)
+                                Text(excluded.contains(row.id) ? "已移除，勾選即可加回" : row.reason).font(.caption)
                             }
                             Spacer()
                             Image(systemName:chosen.contains(row.id) ? "checkmark.circle.fill" : "circle")
@@ -81,11 +87,12 @@ struct TripMediaReview: View {
                 limited = status == .limited
                 do {
                     let known = Set(try recorder.photos(trip.id).map(\.assetID))
+                    excluded = try recorder.exclusions(trip.id)
                     let result = await TripMedia.scan(trip,known:known)
                     guard !Task.isCancelled else { return }
                     rows = result
-                    chosen = Set(result.filter(\.suggested).map(\.id))
-                    notice = result.isEmpty ? "旅程已儲存，沒有新的可用影像。" : "旅程已儲存。請確認要加入的照片與影片。"
+                    chosen = Set(result.filter(\.suggested).map(\.id)).subtracting(excluded)
+                    notice = result.allSatisfy { excluded.contains($0.id) } ? "旅程已儲存，沒有新的可用影像。" : "旅程已儲存。請確認要加入的照片與影片。"
                 } catch { notice = "旅程影像讀取失敗，請稍後再比對。" }
             }
         }

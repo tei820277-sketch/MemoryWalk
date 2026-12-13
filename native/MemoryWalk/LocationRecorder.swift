@@ -44,6 +44,7 @@ final class TripStore {
         do {
             try execute("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;")
             try migrate(in: dir)
+            try installMediaExclusions()
         } catch { sqlite3_close(db); db = nil; throw error }
     }
     private func scalar(_ sql: String) throws -> Int {
@@ -181,7 +182,7 @@ final class TripStore {
                 bind(s,1,id); try done(s)
             }
             guard sqlite3_changes(db) == 1 else { throw RecorderError(message:"Trip not completed or missing") }
-            for table in ["fixes","photo_markers"] {
+            for table in ["fixes","photo_markers","media_exclusions"] {
                 try statement("DELETE FROM "+table+" WHERE trip=?") { s in bind(s,1,id); try done(s) }
             }
             }
@@ -196,6 +197,61 @@ final class TripStore {
             guard sqlite3_changes(db) == 1 else { throw RecorderError(message:"Marker missing") }
         }
     }
+    private func installMediaExclusions() throws {
+        try execute("""
+        CREATE TABLE IF NOT EXISTS media_exclusions(trip TEXT NOT NULL,asset TEXT NOT NULL,PRIMARY KEY(trip,asset));
+        CREATE TRIGGER IF NOT EXISTS clear_media_exclusion AFTER INSERT ON photo_markers
+        WHEN NEW.kind IN ('PHOTO','VIDEO') BEGIN
+          DELETE FROM media_exclusions WHERE trip=NEW.trip AND asset=NEW.asset;
+        END;
+        """)
+    }
+
+    func exclusions(_ trip: String) throws -> Set<String> {
+        var ids = Set<String>()
+        try statement("SELECT asset FROM media_exclusions WHERE trip=?") { s in
+            bind(s,1,trip)
+            while true {
+                let code = sqlite3_step(s)
+                if code == SQLITE_DONE { break }
+                guard code == SQLITE_ROW, let id = sqlite3_column_text(s,0) else { throw RecorderError(message:"Exclusion read failed") }
+                ids.insert(String(cString:id))
+            }
+        }
+        return ids
+    }
+
+    func exclude(_ marker: PhotoMarker) throws {
+        guard marker.kind != .pin, !marker.assetID.hasPrefix("pin:") else { throw RecorderError(message:"Protected pin") }
+        try execute("BEGIN IMMEDIATE")
+        do {
+            try statement("DELETE FROM photo_markers WHERE trip=? AND id=? AND asset=? AND kind IN ('PHOTO','VIDEO')") { s in
+                bind(s,1,marker.trip); bind(s,2,marker.id); bind(s,3,marker.assetID); try done(s)
+                guard sqlite3_changes(db) == 1 else { throw RecorderError(message:"Marker missing") }
+            }
+            try statement("INSERT OR IGNORE INTO media_exclusions(trip,asset) VALUES(?,?)") { s in
+                bind(s,1,marker.trip); bind(s,2,marker.assetID); try done(s)
+            }
+            try execute("COMMIT")
+        } catch { try? execute("ROLLBACK"); throw error }
+    }
+
+    func clearDeletedMedia(_ ids: Set<String>) throws {
+        guard !ids.isEmpty else { return }
+        try execute("BEGIN IMMEDIATE")
+        do {
+            for sql in ["DELETE FROM photo_markers WHERE asset=? AND kind IN ('PHOTO','VIDEO')",
+                        "DELETE FROM media_exclusions WHERE asset=?"] {
+                try statement(sql) { s in
+                    for id in ids where !id.isEmpty && !id.hasPrefix("pin:") {
+                        sqlite3_reset(s); bind(s,1,id); try done(s)
+                    }
+                }
+            }
+            try execute("COMMIT")
+        } catch { try? execute("ROLLBACK"); throw error }
+    }
+
     func addPhoto(_ marker: PhotoMarker) throws {
         guard !marker.assetID.isEmpty, (marker.kind == .pin) == marker.assetID.hasPrefix("pin:") else { throw RecorderError(message:"Invalid marker identity") }
         try statement("INSERT INTO photo_markers(id,trip,asset,t,lat,lon,method,kind) SELECT ?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM trips WHERE id=?)") { s in
@@ -297,6 +353,18 @@ final class TripStore {
     func correctMarker(_ marker: PhotoMarker, coordinate: CLLocationCoordinate2D) throws {
         guard let store else { throw RecorderError(message:"Storage unavailable") }
         try store.setMarkerLocation(marker.id,trip:marker.trip,coordinate:coordinate)
+    }
+    func exclusions(_ id: String) throws -> Set<String> {
+        guard let store else { throw RecorderError(message:"Storage unavailable") }
+        return try store.exclusions(id)
+    }
+    func exclude(_ marker: PhotoMarker) throws {
+        guard let store else { throw RecorderError(message:"Storage unavailable") }
+        try store.exclude(marker)
+    }
+    func clearDeletedMedia(_ ids: Set<String>) throws {
+        guard let store else { throw RecorderError(message:"Storage unavailable") }
+        try store.clearDeletedMedia(ids)
     }
     func addReviewedMedia(_ marker: PhotoMarker) throws {
         guard let store, marker.kind != .pin, !marker.assetID.hasPrefix("pin:"),
