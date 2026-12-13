@@ -132,7 +132,7 @@ struct MemoryWalkApp: App {
                     Text(recorder.status == "Recording" ? "記錄中" : recorder.status == "Saved" ? "已儲存" : "待命").font(.caption)
                 }.padding(.horizontal)
                 if showingHome {
-                    CityHome(atlas:atlas,trips:recorder.trips,showTrip:{ id in
+                    CityHome(atlas:atlas,recorder:recorder,revision:thumbnailRevision,showTrip:{ id in
                         selected = id; pure = false; camera = .automatic
                     },album:{ page = 1 })
                 } else if page == 0 {

@@ -10,6 +10,19 @@ import CoreLocation
     @Published var query = ""
     private let gps = CLLocationManager()
     private let coder = CLGeocoder()
+    @Published var scope: [String]? = []
+    @Published var viewport: MKCoordinateRegion?
+    var names = [String:([String],String)]()
+    func focus(_ item: AtlasSpot) {
+        cancel()
+        anchor = item.first.location.coordinate
+        let region = item.id.hasPrefix("region:")
+        scope = region ? item.path : nil
+        levels = item.path.enumerated().map { AtlasLevel(name:$0.element,meters:Double([2400000,450000,110000,30000,6000][min($0.offset,4)])) }
+        title = item.title
+        let meters = region ? levels.last?.meters ?? 30000 : 700
+        camera = .region(MKCoordinateRegion(center:item.first.location.coordinate,latitudinalMeters:meters,longitudinalMeters:meters))
+    }
     private var anchor: CLLocationCoordinate2D?
     private var launched = false
     private var waiting = false
@@ -40,12 +53,14 @@ import CoreLocation
     }
     func world() {
         cancel()
+        scope = []
         title = "世界足跡"
         camera = .rect(.world)
     }
     func zoom(_ name:String, meters:Double) {
         guard let anchor else { return }
         cancel()
+        scope = nil
         title = name
         camera = .region(MKCoordinateRegion(center:anchor,latitudinalMeters:meters,longitudinalMeters:meters))
     }
@@ -89,9 +104,11 @@ import CoreLocation
         if !text.isEmpty { resolve(point:nil,search:text,move:true) }
     }
     func moved(_ region: MKCoordinateRegion) {
+        viewport = region
         guard camera.positionedByUser else { return }
         cancel()
         levels = []
+        scope = region.span.longitudeDelta > 90 ? [] : nil
         if region.span.longitudeDelta > 90 { title = "世界足跡"; return }
         title = "瀏覽地圖"
         resolve(point:CLLocation(latitude:region.center.latitude,longitude:region.center.longitude),search:nil,move:false)
@@ -116,6 +133,7 @@ import CoreLocation
                 levels = AtlasLevel.levels(country:p.country,region:p.administrativeArea,county:p.subAdministrativeArea,city:p.locality,district:p.subLocality)
                 title = AtlasLevel.initial(levels)?.name ?? search ?? "目前區域"
                 if move && search != nil {
+                    scope = nil
                     camera = .region(MKCoordinateRegion(center:coordinate,latitudinalMeters:30000,longitudinalMeters:30000))
                     query = ""
                 }
@@ -128,7 +146,55 @@ import CoreLocation
 
 struct CityHome: View {
     @ObservedObject var atlas: CityAtlas
-    let trips: [RecordedTrip]
+    let recorder: LocationRecorder
+    let revision: Int
+    @State private var spots = [AtlasSpot]()
+    @State private var history: AtlasSpot?
+    @State private var focusedID: String?
+    private var visible: [AtlasSpot] {
+        if let path = atlas.scope { return AtlasSpot.regions(spots,prefix:path) }
+        guard let area = atlas.viewport else { return spots }
+        return spots.filter { spot in
+            let p = spot.first
+            let delta = abs(p.lon-area.center.longitude)
+            return abs(p.lat-area.center.latitude) <= area.span.latitudeDelta/2 &&
+                min(delta,360-delta) <= area.span.longitudeDelta/2
+        }
+    }
+    private func choose(_ item: AtlasSpot) {
+        atlas.focus(item)
+        focusedID = item.id.hasPrefix("region:") ? nil : item.id
+    }
+    private func loadPlaces() async {
+        do {
+            let visits = try recorder.atlasVisits()
+            var list = await AtlasLoader.prepare(visits)
+            guard !Task.isCancelled else { return }
+            for i in list.indices {
+                if let cached = atlas.names[list[i].id] {
+                    list[i].path = cached.0
+                    list[i].label = cached.1
+                }
+            }
+            spots = list
+            history = nil
+            let geocoder = CLGeocoder()
+            for i in list.indices where list[i].label.isEmpty {
+                try await Task.sleep(nanoseconds:1_600_000_000)
+                let marks = try await geocoder.reverseGeocodeLocation(list[i].first.location,preferredLocale:Locale(identifier:"zh_Hant_TW"))
+                try Task.checkCancellation()
+                guard let p = marks.first else { continue }
+                let path = AtlasLevel.levels(country:p.country,region:p.administrativeArea,county:p.subAdministrativeArea,city:p.locality,district:p.subLocality).map(\.name)
+                let name = p.areasOfInterest?.first ?? p.name ?? path.last ?? list[i].title
+                list[i].path = path
+                list[i].label = name
+                atlas.names[list[i].id] = (path,name)
+                spots = list
+            }
+        } catch {
+            if !Task.isCancelled { atlas.message = "部分地點未能載入，暫以現有資料顯示。" }
+        }
+    }
     let showTrip: (String) -> Void
     let album: () -> Void
     private let green = Color(red:0.08,green:0.32,blue:0.22)
@@ -157,17 +223,31 @@ struct CityHome: View {
             if !atlas.message.isEmpty { Text(atlas.message).font(.caption).padding(.horizontal) }
             Map(position:$atlas.camera,interactionModes:[.pan,.zoom]) {
                 UserAnnotation()
-                ForEach(trips) { trip in
-                    if let p = trip.points.first, trip.end != nil {
-                        Annotation("",coordinate:CLLocationCoordinate2D(latitude:p.lat,longitude:p.lon)) {
-                            Button { showTrip(trip.id) } label: {
-                                Image(systemName:"flag.fill").foregroundStyle(.red).padding(7).background(.white,in:Circle())
-                            }.accessibilityLabel("開啟旅程 " + Date(timeIntervalSince1970:trip.start).formatted())
-                        }
+                ForEach(visible) { item in
+                    Annotation("",coordinate:item.first.location.coordinate) {
+                        Button { choose(item) } label: {
+                            HStack(spacing:2) {
+                                Image(systemName:item.cover == nil ? "flag.fill" : "photo.fill")
+                                if item.items.count > 1 { Text(String(item.items.count)).font(.caption2.bold()) }
+                            }.foregroundStyle(.white).padding(6).background(green,in:Capsule())
+                        }.accessibilityLabel(item.title)
                     }
                 }
             }
             .onMapCameraChange(frequency:.onEnd) { info in atlas.moved(info.region) }
+            .overlay(alignment:.bottom) {
+                if let item = visible.first(where:{ $0.id == focusedID }) {
+                    Button { history = item } label: {
+                        Label("查看 \(item.visits.count) 趟旅程",systemImage:"clock.arrow.circlepath")
+                            .padding(8).background(.regularMaterial,in:Capsule())
+                    }.padding(.bottom,6)
+                }
+            }
+            AtlasShelf(spots:visible,all:spots,choose:choose)
+                .id(revision)
+            .sheet(item:$history) { item in
+                AtlasHistory(spot:item) { id in history = nil; showTrip(id) }
+            }
             HStack {
                 Button { atlas.world() } label: { Label("世界足跡",systemImage:"globe.asia.australia") }
                 Spacer()
@@ -180,5 +260,6 @@ struct CityHome: View {
         .background(Color(red:1,green:0.98,blue:0.93))
         .environment(\.colorScheme,.light)
         .onAppear { atlas.open() }
+        .task(id:revision) { await loadPlaces() }
     }
 }

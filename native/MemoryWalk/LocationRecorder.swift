@@ -263,6 +263,24 @@ final class TripStore {
             guard sqlite3_changes(db) == 1 else { throw RecorderError(message:"Trip missing") }
         }
     }
+    func atlasVisits() throws -> [AtlasVisit] {
+        var visits = [AtlasVisit]()
+        try statement("""
+        SELECT m.trip,m.t,m.lat,m.lon,CASE WHEN m.kind='PIN' THEN NULL ELSE m.asset END
+        FROM photo_markers m JOIN trips t ON t.id=m.trip
+        WHERE t.end IS NOT NULL AND m.lat IS NOT NULL AND m.lon IS NOT NULL
+        """) { s in
+            while true {
+                let code = sqlite3_step(s)
+                if code == SQLITE_DONE { break }
+                guard code == SQLITE_ROW, let key = sqlite3_column_text(s,0) else { throw RecorderError(message:"Atlas read failed") }
+                let asset = sqlite3_column_text(s,4).map { String(cString:$0) }
+                visits.append(AtlasVisit(trip:String(cString:key),date:sqlite3_column_double(s,1),
+                    lat:sqlite3_column_double(s,2),lon:sqlite3_column_double(s,3),asset:asset,startOnly:false))
+            }
+        }
+        return visits
+    }
     func photos(_ id: String) throws -> [PhotoMarker] {
         var rows: [PhotoMarker] = []
         try statement("SELECT id,asset,t,lat,lon,method,kind FROM photo_markers WHERE trip=? ORDER BY t") { s in
@@ -365,6 +383,17 @@ final class TripStore {
     func clearDeletedMedia(_ ids: Set<String>) throws {
         guard let store else { throw RecorderError(message:"Storage unavailable") }
         try store.clearDeletedMedia(ids)
+    }
+    func atlasVisits() throws -> [AtlasVisit] {
+        guard let store else { throw RecorderError(message:"Storage unavailable") }
+        var list = try store.atlasVisits()
+        let represented = Set(list.map { $0.trip })
+        for trip in trips where trip.end != nil && !represented.contains(trip.id) {
+            if let p = trip.points.first {
+                list.append(AtlasVisit(trip:trip.id,date:trip.start,lat:p.lat,lon:p.lon,asset:nil,startOnly:true))
+            }
+        }
+        return list
     }
     func addReviewedMedia(_ marker: PhotoMarker) throws {
         guard let store, marker.kind != .pin, !marker.assetID.hasPrefix("pin:"),
