@@ -1,0 +1,88 @@
+name: R4-1 unsigned storage check
+on:
+  push:
+    branches: [r4-1-storage-isolated]
+    paths: [.github/workflows/r41-unsigned.yml]
+permissions:
+  contents: read
+jobs:
+  compile:
+    runs-on: macos-15
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: e190f9822401d5735472613315e8f0f4df2c6800
+          persist-credentials: false
+      - name: Select iOS 26 SDK
+        run: |
+          set -euo pipefail
+          xcode=$(find /Applications -maxdepth 1 -name 'Xcode_26*.app' | sort | tail -1)
+          test -n "$xcode"
+          echo "DEVELOPER_DIR=$xcode/Contents/Developer" >> "$GITHUB_ENV"
+          DEVELOPER_DIR="$xcode/Contents/Developer" xcrun --sdk iphoneos --show-sdk-version
+      - name: Generate project
+        working-directory: native
+        run: |
+          command -v xcodegen || brew install xcodegen
+          python3 build_identity.py
+          xcodegen generate
+      - name: Compile unsigned iOS application
+        working-directory: native
+        run: |
+          set -o pipefail
+          xcodebuild -project MemoryWalk.xcodeproj -scheme MemoryWalk -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
+      - name: Run Swift TripStore migration with disposable databases
+        run: |
+          set -euo pipefail
+          tmp=$(mktemp -d)
+          export TEST_ROOT="$tmp"
+          python3 - <<'PY'
+          import os, pathlib, sqlite3
+          d=pathlib.Path(os.environ["TEST_ROOT"])
+          source=pathlib.Path("native/MemoryWalk/LocationRecorder.swift").read_text().split("@MainActor final class LocationRecorder")[0]
+          old=next(line for line in source.splitlines() if "let dir = try FileManager.default.url" in line)
+          source=source.replace(old,'        let dir = URL(fileURLWithPath: ProcessInfo.processInfo.environment["TEST_ROOT"]!)')
+          schema=source.split('let bootstrap = "')[1].split('"')[0]
+          for name,asset in [('good','pin:1'),('bad','broken')]:
+              root=d/name
+              root.mkdir()
+              db=sqlite3.connect(root/'memorywalk-native.sqlite')
+              db.executescript(schema)
+              db.execute("INSERT INTO trips VALUES ('a',1,NULL)")
+              db.execute("INSERT INTO fixes VALUES ('a',2,25,121,5,0)")
+              db.execute("INSERT INTO photo_markers VALUES ('1','a',?,2,25,121,?)",(asset,'manual' if name=='good' else 'manual_pin'))
+              db.execute("INSERT INTO photo_markers VALUES ('2','a','image',3,NULL,NULL,'unknown')")
+              db.commit()
+              db.close()
+          (d/'main.swift').write_text(source)
+          PY
+          cat >> "$tmp/main.swift" <<'SWIFT'
+          if CommandLine.arguments.last == "bad" {
+              do { _ = try TripStore(); fatalError("invalid marker accepted") }
+              catch { print("Rejected invalid fixture",error) }
+          } else {
+              let store = try TripStore()
+              let active = try store.active()
+              let trips = try store.trips()
+              let rows = try store.photos("a")
+              precondition(active?.0 == "a" && trips.first?.points.count == 1)
+              precondition(rows.map { $0.kind.rawValue } == ["PIN","PHOTO"])
+              print("PASS Swift active trip, GPS, corrected pin and photo")
+          }
+          SWIFT
+          xcrun --sdk macosx swiftc -swift-version 5 "$tmp/main.swift" -o "$tmp/check"
+          TEST_ROOT="$tmp/good" "$tmp/check" good
+          TEST_ROOT="$tmp/good" "$tmp/check" reopen
+          TEST_ROOT="$tmp/bad" "$tmp/check" bad
+          python3 - <<'PY'
+          import sqlite3, os, pathlib
+          for name,v in [('good',1),('bad',0)]:
+              root=pathlib.Path(os.environ['TEST_ROOT'])/name
+              backup,=root.glob('R3-before-upgrade-*.sqlite')
+              db=sqlite3.connect(root/'memorywalk-native.sqlite')
+              assert db.execute('pragma user_version').fetchone()==(v,)
+              assert len(db.execute('pragma table_info(photo_markers)').fetchall())==7+v
+              assert sqlite3.connect(backup).execute('select count(*) from photo_markers').fetchone()==(2,)
+          print('PASS backup, version, reopen and rollback')
+          PY
