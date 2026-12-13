@@ -2,7 +2,7 @@ name: Native TestFlight internal upload
 # P0-R1: persisted GPS map and diagnostic UI acceptance
 on:
   push:
-    branches: [r4-internal-ea122247]
+    branches: [native-v2-p0-r2]
     paths: ['.github/workflows/native-testflight.yml']
 permissions:
   contents: read
@@ -24,7 +24,7 @@ jobs:
         working-directory: native
         run: |
           command -v xcodegen || brew install xcodegen
-          if [[ "$GITHUB_REF" == refs/heads/r4-internal-ea122247 ]]; then
+          if [[ "$GITHUB_REF" == refs/heads/native-v2-p0-r2 ]]; then
             python3 build_identity.py
           else
             exit 1
@@ -66,7 +66,7 @@ jobs:
           test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$app/Info.plist")" = com.memorywalk.native
           codesign -dv --verbose=4 "$app" 2>&1 | grep -Fx 'TeamIdentifier=AVSD5FH2VX'
           echo 'PASS signed IPA and bundle/team verification'
-          if [[ "$GITHUB_REF" == refs/heads/r4-internal-ea122247 ]]; then
+          if [[ "$GITHUB_REF" == refs/heads/native-v2-p0-r2 ]]; then
             python3 build_identity.py --verify "$app/Info.plist"
           fi
           python3 - "$app" <<'PY'
