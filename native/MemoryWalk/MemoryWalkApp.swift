@@ -139,7 +139,7 @@ struct MemoryWalkApp: App {
             VStack(spacing:8) {
                 HStack {
                     Text(["拾光足跡","旅程照片","歷史旅程","設定"][page]).font(.title2.bold())
-                    Text(BuildIdentity.shortLabel).font(.caption2).foregroundStyle(.secondary)
+                    Text(BuildIdentity.shortLabel).font(.caption.bold()).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
                     Spacer()
                     Text(recorder.status == "Recording" ? "記錄中" : recorder.status == "Paused" ? "已暫停" : recorder.status == "Saved" ? "已儲存" : "待命").font(.caption)
                 }.padding(.horizontal)
@@ -526,6 +526,6 @@ private enum BuildIdentity {
         return value
     }
     static var shortLabel: String {
-        "V"+value("CFBundleShortVersionString")+" "+value("MWRelease")
+        "V"+value("CFBundleShortVersionString")+" "+value("MWRelease")+"\nBuild "+value("CFBundleVersion")
     }
 }
