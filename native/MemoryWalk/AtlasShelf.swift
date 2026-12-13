@@ -3,17 +3,17 @@ import MapKit
 import Photos
 
 enum AtlasLoader {
-    static func prepare(_ visits: [AtlasVisit]) async -> [AtlasSpot] {
-        let ids = Array(Set(visits.compactMap { $0.asset }))
+    static func accessible(_ ids:[String]) -> Set<String> {
+        let status = PHPhotoLibrary.authorizationStatus(for:.readWrite)
+        guard !ids.isEmpty, status == .authorized || status == .limited else { return [] }
         var available = Set<String>()
-        if !ids.isEmpty {
-            let assets = PHAsset.fetchAssets(withLocalIdentifiers:ids,options:nil)
-            for i in 0..<assets.count { available.insert(assets.object(at:i).localIdentifier) }
-        }
-        return AtlasSpot.group(visits.map { v in
-            AtlasVisit(trip:v.trip,date:v.date,lat:v.lat,lon:v.lon,
-                       asset:v.asset.flatMap { available.contains($0) ? $0 : nil },startOnly:v.startOnly)
-        })
+        let assets = PHAsset.fetchAssets(withLocalIdentifiers:ids,options:nil)
+        for i in 0..<assets.count { available.insert(assets.object(at:i).localIdentifier) }
+        return available
+    }
+    static func prepare(_ visits: [AtlasVisit]) async -> [AtlasSpot] {
+        let available = accessible(Array(Set(visits.compactMap { $0.asset })))
+        return AtlasSpot.group(MediaVisibility.eligible(visits,available:available))
     }
 }
 
@@ -21,7 +21,7 @@ struct AtlasShelf: View {
     let spots: [AtlasSpot]
     let all: [AtlasSpot]
     let choose: (AtlasSpot) -> Void
-    @State private var page = 0
+    @Binding var page: Int
     @State private var browse = false
     @State private var search = ""
     private var results: [AtlasSpot] {
@@ -64,7 +64,7 @@ struct AtlasShelf: View {
                         }.tag(i)
                     }
                 }.tabViewStyle(.page(indexDisplayMode:.never)).frame(height:112)
-                    .onChange(of:spots.map(\.id)) { _,_ in page = 0 }
+                    .onChange(of:pages.count) { _,count in page = min(page,max(0,count-1)) }
             }
         }.padding(.horizontal)
         .sheet(isPresented:$browse) {

@@ -28,6 +28,8 @@ struct MemoryWalkApp: App {
     @State private var page = 0
     @State private var selected: String?
     @State private var markers: [PhotoMarker] = []
+    @State private var mapMarkers: [PhotoMarker] = []
+    @State private var unavailableMedia = Set<String>()
     @State private var showCamera = false
     @State private var photoItems: [PhotosPickerItem] = []
     @State private var photoTrip: String?
@@ -44,6 +46,7 @@ struct MemoryWalkApp: App {
             UserDefaults.standard.removeObject(forKey:LibraryDelta.key)
             thumbnailRevision += 1
             preview = nil; showPreview = false; video = nil
+            reloadMarkers()
             return
         }
         libraryObserver.start()
@@ -79,8 +82,17 @@ struct MemoryWalkApp: App {
         camera = .region(MKCoordinateRegion(center:CLLocationCoordinate2D(latitude:p.lat,longitude:p.lon),latitudinalMeters:500,longitudinalMeters:500))
     }
     private func reloadMarkers() {
-        do { markers = try trip.map { try recorder.photos($0.id) } ?? [] }
-        catch { markers = []; exportError = String(describing:error) }
+        do {
+            let rows = try trip.map { try recorder.photos($0.id) } ?? []
+            let ids = Set(rows.filter { $0.kind != .pin }.map { $0.assetID })
+            let available = AtlasLoader.accessible(Array(ids))
+            unavailableMedia = ids.subtracting(available)
+            markers = rows
+            mapMarkers = rows.filter { $0.kind == .pin || available.contains($0.assetID) }
+        } catch {
+            markers = []; mapMarkers = []; unavailableMedia = []
+            exportError = String(describing:error)
+        }
     }
     private func importPhotos(_ items: [PhotosPickerItem], tripID: String) async {
         busy = true
@@ -129,7 +141,7 @@ struct MemoryWalkApp: App {
                     Text(["拾光足跡","旅程照片","歷史旅程","設定"][page]).font(.title2.bold())
                     Text(BuildIdentity.shortLabel).font(.caption2).foregroundStyle(.secondary)
                     Spacer()
-                    Text(recorder.status == "Recording" ? "記錄中" : recorder.status == "Saved" ? "已儲存" : "待命").font(.caption)
+                    Text(recorder.status == "Recording" ? "記錄中" : recorder.status == "Paused" ? "已暫停" : recorder.status == "Saved" ? "已儲存" : "待命").font(.caption)
                 }.padding(.horizontal)
                 if showingHome {
                     CityHome(atlas:atlas,recorder:recorder,revision:thumbnailRevision,showTrip:{ id in
@@ -140,7 +152,7 @@ struct MemoryWalkApp: App {
                         GeometryReader { geometry in
                             Canvas { context, size in
                                 let points = trip?.points ?? []
-                                let coords = points.map { CLLocationCoordinate2D(latitude:$0.lat,longitude:$0.lon) } + markers.compactMap { m in
+                                let coords = points.map { CLLocationCoordinate2D(latitude:$0.lat,longitude:$0.lon) } + mapMarkers.compactMap { m in
                                     guard let lat = m.lat, let lon = m.lon else { return nil }
                                     return CLLocationCoordinate2D(latitude:lat,longitude:lon)
                                 }
@@ -158,7 +170,7 @@ struct MemoryWalkApp: App {
                                     if i == 0 || p.gap { path.move(to:q) } else { path.addLine(to:q) }
                                 }
                                 context.stroke(path,with:.color(.blue),lineWidth:3)
-                                for m in markers {
+                                for m in mapMarkers {
                                     if let lat = m.lat, let lon = m.lon {
                                         let q = project(lat,lon)
                                         context.fill(Path(ellipseIn:CGRect(x:q.x-5,y:q.y-5,width:10,height:10)),with:.color(.orange))
@@ -176,7 +188,7 @@ struct MemoryWalkApp: App {
                                 Marker("最後定位",coordinate:CLLocationCoordinate2D(latitude:p.lat,longitude:p.lon))
                             }
                         }
-                        ForEach(markers) { marker in
+                        ForEach(mapMarkers) { marker in
                             if let lat = marker.lat, let lon = marker.lon {
                                 Annotation(marker.assetID.hasPrefix("pin:") ? "地點標註" : (marker.kind == .video ? "影片" : "照片"),coordinate:CLLocationCoordinate2D(latitude:lat,longitude:lon)) {
                                     Button { viewPhoto(marker) } label: { Image(systemName:marker.assetID.hasPrefix("pin:") ? "mappin" : (marker.kind == .video ? "play.circle.fill" : "camera.fill")).padding(8).background(.yellow,in:Circle()) }
@@ -224,11 +236,16 @@ struct MemoryWalkApp: App {
                             PhotosPicker(selection:$photoItems,maxSelectionCount:10,matching:.images) { Text("匯入照片") }.disabled(busy)
                         }
                         if trip.end != nil { Button("比對旅程照片與影片") { reviewTrip = trip } }
+                        if !unavailableMedia.isEmpty {
+                            Text("有 \(unavailableMedia.count) 項影像待核對，地圖暫不顯示。請檢查相簿權限或點連結圖示重新指定。").font(.caption)
+                        }
                         ForEach(markers) { marker in
                             HStack {
                                 Button { viewPhoto(marker) } label: {
                                     HStack {
-                                        MarkerThumbnail(assetID:marker.assetID).id(thumbnailRevision)
+                                        if unavailableMedia.contains(marker.assetID) {
+                                            Label("待核對",systemImage:"questionmark.circle").font(.caption)
+                                        } else { MarkerThumbnail(assetID:marker.assetID).id(thumbnailRevision) }
                                     Label(Date(timeIntervalSince1970:marker.t).formatted()+" · "+(marker.lat == nil ? "未定位" : marker.method == "time_match" ? "依拍攝時間定位" : marker.method == "manual_pin" ? "手動位置標註" : marker.method == "manual" ? "手動修正" : marker.method == "photo_gps" ? "照片 GPS 定位" : "已定位"),systemImage:marker.assetID.hasPrefix("pin:") ? "mappin" : (marker.kind == .video ? "play.circle" : "camera"))
                                     }
                                 }
@@ -328,8 +345,13 @@ struct MemoryWalkApp: App {
             .safeAreaInset(edge:.bottom) {
                 VStack(spacing:8) {
                     HStack {
-                        Button(recorder.activeID == nil ? "開始記錄" : "恢復記錄") { recorder.startOrResume(); camera = .automatic; page = 0 }
-                            .buttonStyle(.borderedProminent).disabled(recorder.status == "Recording")
+                        if recorder.status == "Recording" {
+                            Button("暫停記錄") { recorder.pause() }.buttonStyle(.borderedProminent)
+                        } else {
+                            Button(recorder.activeID == nil ? "開始記錄" : "繼續記錄") {
+                                recorder.startOrResume(); camera = .automatic; page = 0
+                            }.buttonStyle(.borderedProminent)
+                        }
                         if !showingHome {
                         Button("結束並儲存") {
                             guard let id = recorder.activeID else { return }
@@ -427,7 +449,7 @@ struct MemoryWalkApp: App {
                 }
                 Button("取消",role:.cancel) { pendingDelete = nil }
             }
-            .onChange(of:phase) { _,new in if new == .active { recorder.refresh(); Task { await syncLibrary() } } }
+            .onChange(of:phase) { _,new in if new == .active { if recorder.activeID == nil { recorder.refresh() }; Task { await syncLibrary() } } }
             .fileExporter(isPresented:$exporting,document:document,contentType:.json,defaultFilename:"MemoryWalk-native-diagnostics") { result in
                 if case .failure(let error) = result { exportError = error.localizedDescription }
             }

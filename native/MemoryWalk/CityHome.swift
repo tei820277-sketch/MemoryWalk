@@ -148,6 +148,7 @@ struct CityHome: View {
     @ObservedObject var atlas: CityAtlas
     let recorder: LocationRecorder
     let revision: Int
+    @State private var shelfPage = 0
     @State private var spots = [AtlasSpot]()
     @State private var history: AtlasSpot?
     @State private var focusedID: String?
@@ -170,6 +171,13 @@ struct CityHome: View {
             let visits = try recorder.atlasVisits()
             var list = await AtlasLoader.prepare(visits)
             guard !Task.isCancelled else { return }
+            let cache = AtlasNameCache(root:FileManager.default.urls(for:.cachesDirectory,in:.userDomainMask)[0].appendingPathComponent("AtlasNames-v1"))
+            let missing = list.map { $0.id }.filter { atlas.names[$0] == nil }
+            let disk = await Task.detached {
+                missing.compactMap { key in cache.read(key).map { (key,$0) } }
+            }.value
+            try Task.checkCancellation()
+            for (key,value) in disk { atlas.names[key] = (value.path,value.label) }
             for i in list.indices {
                 if let cached = atlas.names[list[i].id] {
                     list[i].path = cached.0
@@ -179,18 +187,36 @@ struct CityHome: View {
             spots = list
             history = nil
             let geocoder = CLGeocoder()
-            for i in list.indices where list[i].label.isEmpty {
+            var pending = Set(list.indices.filter { list[$0].label.isEmpty })
+            let lookup = Dictionary(uniqueKeysWithValues:list.indices.map { (list[$0].id,$0) })
+            var failures = 0, networkFailures = 0
+            while !pending.isEmpty {
                 try await Task.sleep(nanoseconds:1_600_000_000)
+                let cards = visible
+                let shown = cards.compactMap { lookup[$0.id] }
+                let page = cards.dropFirst(shelfPage*3).prefix(3).compactMap { lookup[$0.id] }
+                guard let i = AtlasNameCache.next(pending:pending,preferred:page,visible:shown) else { break }
+                pending.remove(i)
+                do {
                 let marks = try await geocoder.reverseGeocodeLocation(list[i].first.location,preferredLocale:Locale(identifier:"zh_Hant_TW"))
                 try Task.checkCancellation()
-                guard let p = marks.first else { continue }
+                networkFailures = 0
+                guard let p = marks.first else { failures += 1; continue }
                 let path = AtlasLevel.levels(country:p.country,region:p.administrativeArea,county:p.subAdministrativeArea,city:p.locality,district:p.subLocality).map(\.name)
                 let name = p.areasOfInterest?.first ?? p.name ?? path.last ?? list[i].title
                 list[i].path = path
                 list[i].label = name
                 atlas.names[list[i].id] = (path,name)
                 spots = list
+                try cache.write(AtlasName(path:path,label:name),key:list[i].id)
+                } catch {
+                    try Task.checkCancellation()
+                    failures += 1
+                    networkFailures = (error as? CLError)?.code == .network ? networkFailures+1 : 0
+                    if networkFailures >= 2 { break }
+                }
             }
+            if failures > 0 { atlas.message = "部分地名未能取得或快取，已保留現有地圖。" }
         } catch {
             if !Task.isCancelled { atlas.message = "部分地點未能載入，暫以現有資料顯示。" }
         }
@@ -243,8 +269,9 @@ struct CityHome: View {
                     }.padding(.bottom,6)
                 }
             }
-            AtlasShelf(spots:visible,all:spots,choose:choose)
+            AtlasShelf(spots:visible,all:spots,choose:choose,page:$shelfPage)
                 .id(revision)
+                .onChange(of:atlas.title) { _,_ in shelfPage = 0 }
             .sheet(item:$history) { item in
                 AtlasHistory(spot:item) { id in history = nil; showTrip(id) }
             }

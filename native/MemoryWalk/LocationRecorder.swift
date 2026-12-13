@@ -27,7 +27,7 @@ struct RecordedTrip: Codable, Identifiable {
     let id: String
     let start: Double
     let end: Double?
-    let points: [RecordedFix]
+    var points: [RecordedFix]
     var distance: Double {
         zip(points, points.dropFirst()).reduce(0) { sum, pair in
             let (a,b) = pair
@@ -449,8 +449,7 @@ final class TripStore {
     func atlasVisits() throws -> [AtlasVisit] {
         guard let store else { throw RecorderError(message:"Storage unavailable") }
         var list = try store.atlasVisits()
-        let represented = Set(list.map { $0.trip })
-        for trip in trips where trip.end != nil && !represented.contains(trip.id) {
+        for trip in trips where trip.end != nil {
             if let p = trip.points.first {
                 list.append(AtlasVisit(trip:trip.id,date:trip.start,lat:p.lat,lon:p.lon,asset:nil,startOnly:true))
             }
@@ -501,6 +500,14 @@ final class TripStore {
     func requestPermission() { manager.requestWhenInUseAuthorization() }
     func requestAlwaysPermission() { manager.requestAlwaysAuthorization() }
     private var authorized: Bool { manager.authorizationStatus == .authorizedAlways || manager.authorizationStatus == .authorizedWhenInUse }
+    private var gate = FixGate()
+    func pause() {
+        guard activeID != nil, gate.since != nil else { return }
+        gate.stop()
+        manager.stopUpdatingLocation()
+        interrupted = true
+        status = "Paused"
+    }
     func startOrResume() {
         guard authorized, let store else { status = "Location permission or storage unavailable"; return }
         do {
@@ -508,12 +515,14 @@ final class TripStore {
                 let id = UUID().uuidString; let now = Date().timeIntervalSince1970
                 try store.begin(id,now); activeID = id; started = now; last = nil; lastFix = nil; interrupted = false
             }
+            gate.start(interrupted ? Date().timeIntervalSince1970 : started)
             manager.allowsBackgroundLocationUpdates = true
             manager.showsBackgroundLocationIndicator = true
-            manager.startUpdatingLocation(); status = "Recording"; refresh()
+            manager.startUpdatingLocation(); status = "Recording"; if !trips.contains(where: { $0.id == activeID }) { refresh() }
         } catch { status = "Start failed: \(error)" }
     }
     func stop() {
+        gate.stop()
         manager.stopUpdatingLocation()
         guard let id = activeID, let store else { return }
         do { try store.finish(id,Date().timeIntervalSince1970); activeID = nil; status = "Saved"; refresh() }
@@ -521,21 +530,31 @@ final class TripStore {
     }
     func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
         updatePermission()
-        if !authorized && activeID != nil { manager.stopUpdatingLocation(); interrupted = true; status = "Location permission unavailable" }
+        if !authorized && activeID != nil { gate.stop(); manager.stopUpdatingLocation(); interrupted = true; status = "Location permission unavailable" }
     }
     func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
+        guard gate.since != nil else { return }
         interrupted = true; status = "Location interrupted: \(error.localizedDescription)"
     }
     func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
         guard let id = activeID, let store else { return }
+        guard gate.since != nil else { return }
+        var accepted = [RecordedFix]()
         for fix in locations.sorted(by: { $0.timestamp < $1.timestamp }) {
             let t = fix.timestamp.timeIntervalSince1970
-            guard t >= started, t > (last ?? -.infinity), fix.horizontalAccuracy >= 0, CLLocationCoordinate2DIsValid(fix.coordinate) else { continue }
+            guard gate.permits(t), t >= started, t > (last ?? -.infinity), fix.horizontalAccuracy >= 0, CLLocationCoordinate2DIsValid(fix.coordinate) else { continue }
             do {
-                try store.append(id,fix,gap: interrupted || (last.map { t - $0 > 15 } ?? false))
+                let gap = interrupted || (last.map { t - $0 > 15 } ?? false)
+                try store.append(id,fix,gap:gap)
+                accepted.append(RecordedFix(t:t,lat:fix.coordinate.latitude,lon:fix.coordinate.longitude,accuracy:fix.horizontalAccuracy,gap:gap))
                 last = t; lastFix = fix.timestamp; interrupted = false; status = "Recording"
-            } catch { manager.stopUpdatingLocation(); interrupted = true; status = "Storage failed; recording suspended: \(error)"; break }
+            } catch { gate.stop(); manager.stopUpdatingLocation(); interrupted = true; status = "Storage failed; recording suspended: \(error)"; break }
         }
-        refresh()
+        guard !accepted.isEmpty else { return }
+        if let index = trips.firstIndex(where: { $0.id == id }) {
+            trips[index].points.append(contentsOf:accepted)
+        } else {
+            refresh() // Reconcile only when the active trip is absent from memory.
+        }
     }
 }
