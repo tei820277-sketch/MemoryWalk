@@ -233,6 +233,10 @@ struct MemoryWalkApp: App {
                                     }
                                 }
                                 if marker.kind != .pin {
+                                    MediaRelink(marker:marker) { id in
+                                        try recorder.relink(marker,to:id)
+                                        reloadMarkers()
+                                    }
                                     Button(role:.destructive) { removing = marker } label: {
                                         Image(systemName:"minus.circle").accessibilityLabel("從此旅程移除")
                                     }
@@ -272,6 +276,10 @@ struct MemoryWalkApp: App {
                     }
 
                             } else {
+                                WalkBackupPanel(recorder:recorder) {
+                                    reloadMarkers()
+                                    thumbnailRevision += 1
+                                }
                                 Text("定位權限："+recorder.permission)
                                 GroupBox("關於拾光足跡") {
                                     VStack(alignment:.leading,spacing:6) {

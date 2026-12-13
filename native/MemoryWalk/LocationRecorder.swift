@@ -294,6 +294,68 @@ final class TripStore {
         }
         return rows
     }
+    func snapshot() throws -> WalkArchive {
+        guard try active() == nil else { throw WalkArchive.Failure.active }
+        let entries = try trips().map { trip in
+            WalkArchive.Entry(trip:trip,markers:try photos(trip.id),excluded:try exclusions(trip.id))
+        }
+        return WalkArchive(version:1,entries:entries)
+    }
+
+    func restore(_ archive: WalkArchive) throws -> Int {
+        try archive.validate()
+        try execute("BEGIN IMMEDIATE")
+        do {
+            guard try active() == nil else { throw WalkArchive.Failure.active }
+            var count = 0
+            for entry in archive.entries {
+                let t = entry.trip
+                var exists = false
+                try statement("SELECT EXISTS(SELECT 1 FROM trips WHERE id=?)") { s in
+                    bind(s,1,t.id)
+                    guard sqlite3_step(s) == SQLITE_ROW else { throw WalkArchive.Failure.conflict }
+                    exists = sqlite3_column_int(s,0) != 0
+                }
+                if exists { continue }
+                guard let end = t.end else { throw WalkArchive.Failure.damaged }
+                try begin(t.id,t.start)
+                try finish(t.id,end)
+                try statement("INSERT INTO fixes(trip,t,lat,lon,accuracy,gap) VALUES(?,?,?,?,?,?)") { s in
+                    for p in t.points {
+                        sqlite3_reset(s)
+                        bind(s,1,t.id)
+                        sqlite3_bind_double(s,2,p.t)
+                        sqlite3_bind_double(s,3,p.lat)
+                        sqlite3_bind_double(s,4,p.lon)
+                        sqlite3_bind_double(s,5,p.accuracy)
+                        sqlite3_bind_int(s,6,p.gap ? 1 : 0)
+                        try done(s)
+                    }
+                }
+                for m in entry.markers { try addPhoto(m) }
+                for id in entry.excluded {
+                    try statement("INSERT INTO media_exclusions(trip,asset) VALUES(?,?)") { s in
+                        bind(s,1,t.id); bind(s,2,id); try done(s)
+                    }
+                }
+                count += 1
+            }
+            try execute("COMMIT")
+            return count
+        } catch { try? execute("ROLLBACK"); throw error }
+    }
+
+    func relink(_ marker: PhotoMarker, to asset: String) throws {
+        guard marker.kind != .pin, !asset.isEmpty, !asset.hasPrefix("pin:"),
+              !asset.utf8.contains(0), try !exclusions(marker.trip).contains(asset) else { throw WalkArchive.Failure.conflict }
+        try statement("UPDATE photo_markers SET asset=? WHERE id=? AND trip=? AND asset=? AND kind=? AND kind!='PIN'") { s in
+            bind(s,1,asset); bind(s,2,marker.id); bind(s,3,marker.trip)
+            bind(s,4,marker.assetID); bind(s,5,marker.kind.rawValue)
+            try done(s)
+            guard sqlite3_changes(db) == 1 else { throw WalkArchive.Failure.conflict }
+        }
+    }
+
     func append(_ id: String, _ fix: CLLocation, gap: Bool) throws {
         try statement("INSERT INTO fixes(trip,t,lat,lon,accuracy,gap) VALUES(?,?,?,?,?,?)") { s in
             bind(s,1,id); sqlite3_bind_double(s,2,fix.timestamp.timeIntervalSince1970)
@@ -421,6 +483,20 @@ final class TripStore {
             coordinate = CLLocationCoordinate2D(latitude:p.lat,longitude:p.lon); method = "time_match"
         }
         try store.addPhoto(PhotoMarker(id:UUID().uuidString,trip:tripID,assetID:assetID,t:t,lat:coordinate?.latitude,lon:coordinate?.longitude,method:method))
+    }
+    func snapshot() throws -> WalkArchive {
+        guard let store else { throw WalkArchive.Failure.conflict }
+        return try store.snapshot()
+    }
+    func restore(_ archive: WalkArchive) throws -> Int {
+        guard let store else { throw WalkArchive.Failure.conflict }
+        let count = try store.restore(archive)
+        refresh()
+        return count
+    }
+    func relink(_ marker:PhotoMarker,to asset:String) throws {
+        guard let store else { throw WalkArchive.Failure.conflict }
+        try store.relink(marker,to:asset)
     }
     func requestPermission() { manager.requestWhenInUseAuthorization() }
     func requestAlwaysPermission() { manager.requestAlwaysAuthorization() }
