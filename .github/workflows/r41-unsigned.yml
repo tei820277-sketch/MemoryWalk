@@ -12,7 +12,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: e190f9822401d5735472613315e8f0f4df2c6800
           persist-credentials: false
       - name: Select iOS 26 SDK
         run: |
