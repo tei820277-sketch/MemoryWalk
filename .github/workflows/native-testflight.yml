@@ -1,5 +1,5 @@
 name: Native TestFlight internal upload
-# P0-R1: persisted GPS map and diagnostic UI acceptance
+# R4.1: atlas navigation and place grouping, internal TestFlight only
 on:
   push:
     branches: [native-v2-p0-r2]
