@@ -21,6 +21,10 @@ struct TripExport: FileDocument {
 struct MemoryWalkApp: App {
     @StateObject private var recorder = LocationRecorder()
     @Environment(\.scenePhase) private var phase
+    @StateObject private var atlas = CityAtlas()
+    private var showingHome: Bool {
+        AtlasLevel.home(page:page,active:recorder.activeID,selected:selected)
+    }
     @State private var page = 0
     @State private var selected: String?
     @State private var markers: [PhotoMarker] = []
@@ -127,7 +131,11 @@ struct MemoryWalkApp: App {
                     Spacer()
                     Text(recorder.status == "Recording" ? "記錄中" : recorder.status == "Saved" ? "已儲存" : "待命").font(.caption)
                 }.padding(.horizontal)
-                if page == 0 {
+                if showingHome {
+                    CityHome(atlas:atlas,trips:recorder.trips,showTrip:{ id in
+                        selected = id; pure = false; camera = .automatic
+                    },album:{ page = 1 })
+                } else if page == 0 {
                     if pure {
                         GeometryReader { geometry in
                             Canvas { context, size in
@@ -193,6 +201,16 @@ struct MemoryWalkApp: App {
                     ScrollView {
                         VStack(alignment:.leading,spacing:12) {
                             if page == 1 {
+                        if recorder.activeID == nil {
+                            if recorder.trips.isEmpty { Text("尚無旅程，開始記錄後即可加入照片與影片。") }
+                            else {
+                                Menu("選擇旅程 · " + Date(timeIntervalSince1970:trip?.start ?? 0).formatted()) {
+                                    ForEach(recorder.trips) { row in
+                                        Button(Date(timeIntervalSince1970:row.start).formatted()) { selected = row.id }
+                                    }
+                                }
+                            }
+                        }
                     if let trip {
                         HStack {
                             Button("拍照") {
@@ -304,6 +322,7 @@ struct MemoryWalkApp: App {
                     HStack {
                         Button(recorder.activeID == nil ? "開始記錄" : "恢復記錄") { recorder.startOrResume(); camera = .automatic; page = 0 }
                             .buttonStyle(.borderedProminent).disabled(recorder.status == "Recording")
+                        if !showingHome {
                         Button("結束並儲存") {
                             guard let id = recorder.activeID else { return }
                             recorder.stop()
@@ -311,25 +330,28 @@ struct MemoryWalkApp: App {
                             selected = id
                             reviewTrip = recorder.trips.first { $0.id == id && $0.end != nil }
                         }.buttonStyle(.bordered).disabled(recorder.activeID == nil)
+                        }
                     }
                     HStack {
-                        Button { page = 0 } label: { Label("足跡",systemImage:"map") }
+                        Button { selected = nil; page = 0 } label: { Label("足跡",systemImage:"map") }
                         Spacer()
                         Button { page = 1 } label: { Label("照片",systemImage:"photo") }
                         Spacer()
                         Button {
                             guard let trip, UIImagePickerController.isSourceTypeAvailable(.camera) else { return }
                             photoTrip = trip.id; showCamera = true
-                        } label: { Image(systemName:"camera.fill").font(.title2).padding(10).background(Color.accentColor,in:Circle()).foregroundStyle(.white).accessibilityLabel("拍照") }.disabled(busy || trip == nil)
+                        } label: { Image(systemName:"camera.fill").font(.title2).padding(10).background(Color.accentColor,in:Circle()).foregroundStyle(.white).accessibilityLabel("拍照") }.disabled(showingHome || busy || trip == nil)
                         Spacer()
                         Button { page = 2 } label: { Label("旅程",systemImage:"clock") }
                         Spacer()
                         Button { page = 3 } label: { Label("設定",systemImage:"gearshape") }
                     }.labelStyle(.iconOnly).padding(.horizontal)
+                    if !showingHome {
                     Button("位置標註") {
                         do { try recorder.markCurrentPosition(); reloadMarkers() }
                         catch { exportError = String(describing:error) }
                     }.disabled(recorder.status != "Recording" || busy)
+                    }
                 }.padding(8).frame(maxWidth:.infinity).background(.regularMaterial)
             }
             .task(id:trip?.id) { reloadMarkers(); await syncLibrary() }
