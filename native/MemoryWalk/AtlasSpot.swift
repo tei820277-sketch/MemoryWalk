@@ -19,7 +19,41 @@ struct AtlasSpot: Identifiable {
         var seen = Set<String>()
         return items.filter { seen.insert($0.trip).inserted }
     }
-    var cover: String? { items.lazy.compactMap { $0.asset }.first }
+    var tripID: String? = nil
+    var preferredCover: String? = nil
+    var summary = ""
+    var cover: String? {
+        if let preferredCover, items.contains(where:{ $0.asset == preferredCover }) { return preferredCover }
+        return items.lazy.compactMap { $0.asset }.first
+    }
+    var subtitle: String { tripID == nil ? "\(visits.count) 趟旅程" : summary }
+
+    // Select by geographic membership, then expand back to the complete journey.
+    static func journeys(_ matches:[AtlasSpot], full:[String:[AtlasVisit]],
+                          starts:[String:Double]) -> [AtlasSpot] {
+        var seen = Set<String>()
+        var cards = [AtlasSpot]()
+        for place in matches {
+            for visit in place.items where seen.insert(visit.trip).inserted {
+                let id = visit.trip
+                let date = Date(timeIntervalSince1970:starts[id] ?? visit.date)
+                let label = date.formatted(.dateTime.month(.twoDigits).day(.twoDigits).hour(.twoDigits(amPM:.omitted)).minute(.twoDigits)) + " 旅程"
+                var card = AtlasSpot(id:"trip:"+id,items:full[id] ?? [visit],label:label,
+                                     path:place.path,scales:place.scales,address:place.address)
+                card.tripID = id
+                // Anchor the pin inside this city even when the trip started elsewhere.
+                card.pinVisit = visit
+                cards.append(card)
+            }
+        }
+        return cards.sorted {
+            let a = starts[$0.first.trip] ?? $0.first.date
+            let b = starts[$1.first.trip] ?? $1.first.date
+            return a == b ? $0.id < $1.id : a > b
+        }
+    }
+    var pinVisit: AtlasVisit? = nil
+    var pin: AtlasVisit { pinVisit ?? first }
     var label = ""
     var path: [String] = []
     var scales: [Double] = []

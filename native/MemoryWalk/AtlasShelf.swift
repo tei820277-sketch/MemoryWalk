@@ -13,21 +13,23 @@ enum AtlasLoader {
     }
     static func prepare(_ visits: [AtlasVisit]) async -> [AtlasSpot] {
         let available = accessible(Array(Set(visits.compactMap { $0.asset })))
-        return AtlasSpot.group(MediaVisibility.eligible(visits,available:available))
+        // Keep endpoints for city membership even if the journey also has media.
+        return AtlasSpot.group(visits.filter { $0.startOnly || ($0.asset.map(available.contains) ?? true) })
     }
 }
 
 struct AtlasShelf: View {
     let spots: [AtlasSpot]
-    let all: [AtlasSpot]
+    let pendingTrips: [AtlasSpot]
+    let isCity: Bool
+    let edit: (AtlasSpot) -> Void
     let choose: (AtlasSpot) -> Void
     @Binding var page: Int
     @State private var browse = false
     @State private var search = ""
     @State private var pendingOnly = false
     private var results: [AtlasSpot] {
-        all.filter { spot in
-            (!pendingOnly || spot.path.isEmpty) &&
+        (pendingOnly ? pendingTrips : spots).filter { spot in
             (search.isEmpty || ([spot.title]+spot.address+spot.path).joined(separator:" ").localizedCaseInsensitiveContains(search))
         }
     }
@@ -35,16 +37,19 @@ struct AtlasShelf: View {
         let pages = AtlasSpot.pages(spots)
         VStack(spacing:3) {
             HStack {
-                Text("去過的地方").font(.headline).lineLimit(1).minimumScaleFactor(0.75)
+                Text(isCity ? "我的旅程" : "去過的地方").font(.headline).lineLimit(1).minimumScaleFactor(0.75)
                 Spacer(minLength:4)
                 if pages.count > 1 {
                     Text("\(min(page+1,pages.count))/\(pages.count)").font(.caption)
                 }
                 Button("查看全部") { pendingOnly = false; search = ""; browse = true }.font(.caption.bold())
             }
-            let pending = all.filter { $0.path.isEmpty }.count
+            let pending = pendingTrips.count
             if pending > 0 {
-                Button("待辨識地點（\(pending)）") { pendingOnly = true; search = ""; browse = true }.font(.caption)
+                Button("待辨識旅程（\(pending)）") { pendingOnly = true; search = ""; browse = true }.font(.caption)
+            }
+            if isCity && !spots.isEmpty {
+                Text("點選查看完整路線 · 長按編輯名稱與封面").font(.caption2).foregroundStyle(.secondary)
             }
             if spots.isEmpty {
                 Text("此範圍尚無已定位的旅程").font(.caption).padding(.vertical,6)
@@ -57,8 +62,13 @@ struct AtlasShelf: View {
                                     VStack(spacing:1) {
                                         AtlasCover(spot:item)
                                         Text(item.title).font(.caption.bold()).lineLimit(1).minimumScaleFactor(0.72)
-                                        Text("\(item.visits.count) 趟旅程").font(.caption2)
+                                        Text(item.subtitle).font(.caption2).lineLimit(1).minimumScaleFactor(0.65)
                                     }.frame(maxWidth:.infinity)
+                                }
+                                .contextMenu {
+                                    if item.tripID != nil {
+                                        Button("編輯名稱與封面") { edit(item) }
+                                    }
                                 }
                             }
                             ForEach(0..<(3-pages[i].count),id:\.self) { _ in
@@ -82,12 +92,12 @@ struct AtlasShelf: View {
                             VStack(alignment:.leading) {
                                 Text(spot.title)
                                 Text((spot.address.isEmpty ? spot.path : spot.address).joined(separator:" · ")).font(.caption)
-                                Text("\(spot.visits.count) 趟旅程").font(.caption)
+                                Text(spot.subtitle).font(.caption)
                             }
                         }
                     }
                 }.searchable(text:$search,prompt:"搜尋地名或行政區")
-                    .navigationTitle(pendingOnly ? "待辨識地點" : "所有地點")
+                    .navigationTitle(pendingOnly ? "待辨識旅程" : (isCity ? "所有旅程" : "所有地點"))
                     .toolbar { Button("完成") { browse = false } }
             }
         }
@@ -106,20 +116,71 @@ struct AtlasCover: View {
     }
 }
 
-struct AtlasHistory: View {
-    let spot: AtlasSpot
-    let open: (String) -> Void
+struct JourneyStyle: Codable {
+    var name = ""
+    var cover: String?
+    private static func key(_ id:String) -> String { "MWJourneyStyle.v1." + id }
+    static func read(_ id:String) -> JourneyStyle {
+        guard let data = UserDefaults.standard.data(forKey:key(id)),
+              let value = try? JSONDecoder().decode(Self.self,from:data) else { return Self() }
+        return value
+    }
+    func save(_ id:String) throws {
+        UserDefaults.standard.set(try JSONEncoder().encode(self),forKey:Self.key(id))
+    }
+}
+
+struct JourneyEditor: View {
+    let card: AtlasSpot
+    let saved: (JourneyStyle) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var style = JourneyStyle()
+    @State private var error = false
+    private var assets: [String] {
+        var ids = Set<String>()
+        return card.items.compactMap { $0.asset }.filter { ids.insert($0).inserted }
+    }
     var body: some View {
         NavigationStack {
-            List(spot.visits,id:\.trip) { v in
-                Button { open(v.trip) } label: {
-                    HStack {
-                        Text(Date(timeIntervalSince1970:v.date).formatted())
-                        Spacer()
-                        Image(systemName:"chevron.right")
+            Form {
+                Section("旅程名稱") {
+                    TextField("留空使用日期與時間",text:$style.name)
+                }
+                Section("旅程封面") {
+                    Button("自動選擇") { style.cover = nil }
+                    if assets.isEmpty { Text("這趟旅程沒有可使用的照片或影片") }
+                    LazyVGrid(columns:[GridItem(.adaptive(minimum:76))]) {
+                        ForEach(assets,id:\.self) { asset in
+                            Button { style.cover = asset } label: {
+                                MarkerThumbnail(assetID:asset).overlay(alignment:.topTrailing) {
+                                    if style.cover == asset {
+                                        Image(systemName:"checkmark.circle.fill").foregroundStyle(.white,.green)
+                                    }
+                                }
+                            }.buttonStyle(.plain)
+                        }
                     }
                 }
-            }.navigationTitle(spot.title).navigationBarTitleDisplayMode(.inline)
-        }.presentationDetents([.medium,.large])
+                if error { Text("未能儲存，請再試一次。") }
+            }
+            .navigationTitle("編輯旅程")
+            .toolbar {
+                ToolbarItem(placement:.cancellationAction) { Button("取消") { dismiss() } }
+                ToolbarItem(placement:.confirmationAction) {
+                    Button("儲存") {
+                        guard let id = card.tripID else { return }
+                        style.name = style.name.trimmingCharacters(in:.whitespacesAndNewlines)
+                        do {
+                            try style.save(id)
+                            saved(style)
+                            dismiss()
+                        } catch { self.error = true }
+                    }
+                }
+            }
+            .onAppear {
+                if let id = card.tripID { style = JourneyStyle.read(id) }
+            }
+        }
     }
 }

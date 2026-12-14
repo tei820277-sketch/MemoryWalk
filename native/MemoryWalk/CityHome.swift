@@ -160,17 +160,46 @@ struct CityHome: View {
     let revision: Int
     @State private var shelfPage = 0
     @State private var spots = [AtlasSpot]()
-    @State private var history: AtlasSpot?
-    @State private var focusedID: String?
+    @State private var editor: AtlasSpot?
+    @State private var searching = false
+    @State private var starts = [String:Double]()
+    @State private var distances = [String:Double]()
+    @State private var complete = [String:[AtlasVisit]]()
+    @State private var styles = [String:JourneyStyle]()
+    private var isCity: Bool {
+        atlas.scope == nil || (atlas.scope?.isEmpty == false && atlas.levels.last?.meters == 30000)
+    }
+    private func cards(_ places:[AtlasSpot]) -> [AtlasSpot] {
+        AtlasSpot.journeys(places,full:complete,starts:starts).map { source in
+            var card = source
+            let id = source.first.trip
+            if let style = styles[id] {
+                if !style.name.isEmpty { card.label = style.name }
+                card.preferredCover = style.cover
+            }
+            let day = Date(timeIntervalSince1970:starts[id] ?? source.first.date)
+            let date = day.formatted(.dateTime.month(.twoDigits).day(.twoDigits))
+            let km = String(format:"%.2f km",(distances[id] ?? 0)/1000)
+            card.summary = date + " · " + km
+            return card
+        }
+    }
+    private var pending: [AtlasSpot] {
+        let known = Set(spots.filter { !$0.path.isEmpty }.flatMap { $0.items.map { $0.trip } })
+        return cards(spots.filter { $0.path.isEmpty }).filter { !known.contains($0.first.trip) }
+    }
     private var visible: [AtlasSpot] {
-        if let path = atlas.scope { return AtlasSpot.regions(spots,prefix:path) }
-        guard let area = atlas.viewport else { return spots }
-        return spots.filter { spot in
+        if let path = atlas.scope {
+            if isCity { return cards(spots.filter { $0.path.starts(with:path) }) }
+            return AtlasSpot.regions(spots,prefix:path).filter { $0.id.hasPrefix("region:") }
+        }
+        guard let area = atlas.viewport else { return cards(spots) }
+        return cards(spots.filter { spot in
             let p = spot.first
             let delta = abs(p.lon-area.center.longitude)
             return abs(p.lat-area.center.latitude) <= area.span.latitudeDelta/2 &&
                 min(delta,360-delta) <= area.span.longitudeDelta/2
-        }
+        })
     }
     private struct Pin: Identifiable {
         let id: String
@@ -184,11 +213,11 @@ struct CityHome: View {
         for spot in visible {
             var key = spot.id
             if let r = region, r.span.longitudeDelta > 0, r.span.latitudeDelta > 0 {
-                var dx = spot.first.lon - r.center.longitude
+                var dx = spot.pin.lon - r.center.longitude
                 if dx > 180 { dx -= 360 }
                 if dx < -180 { dx += 360 }
                 let x = dx / r.span.longitudeDelta * Double(size.width)
-                let y = (spot.first.lat-r.center.latitude) / r.span.latitudeDelta * Double(size.height)
+                let y = (spot.pin.lat-r.center.latitude) / r.span.latitudeDelta * Double(size.height)
                 key = "\((x/62).rounded() + 0):\((y/48).rounded() + 0)"
             }
             if let i = buckets[key] { groups[i].entries.append(spot) }
@@ -200,18 +229,25 @@ struct CityHome: View {
         return groups
     }
     private func showWorld() {
-        focusedID = nil
         shelfPage = 0
         atlas.world(spots.first?.first.location.coordinate)
     }
     private func choose(_ item: AtlasSpot) {
+        if let trip = item.tripID {
+            showTrip(trip)
+            return
+        }
         atlas.focus(item)
         shelfPage = 0
-        focusedID = item.id.hasPrefix("region:") ? nil : item.id
     }
     private func loadPlaces() async {
         do {
-            let visits = try recorder.atlasVisits()
+            var visits = try recorder.atlasVisits()
+            for trip in recorder.trips where trip.end != nil {
+                if let p = trip.points.first, let end = trip.points.last, end.lat != p.lat || end.lon != p.lon {
+                    visits.append(AtlasVisit(trip:trip.id,date:trip.end ?? trip.start,lat:end.lat,lon:end.lon,asset:nil,startOnly:true))
+                }
+            }
             var list = await AtlasLoader.prepare(visits)
             guard !Task.isCancelled else { return }
             let root = FileManager.default.urls(for:.cachesDirectory,in:.userDomainMask)[0]
@@ -241,15 +277,20 @@ struct CityHome: View {
                     }
                 }
             }
+            let journeys = recorder.trips.filter { $0.end != nil }
+            starts = Dictionary(uniqueKeysWithValues:journeys.map { ($0.id,$0.start) })
+            distances = Dictionary(uniqueKeysWithValues:journeys.map { ($0.id,$0.distance) })
+            complete = Dictionary(grouping:list.flatMap { $0.items },by:{ $0.trip })
+            styles = Dictionary(uniqueKeysWithValues:complete.keys.map { ($0,JourneyStyle.read($0)) })
             spots = list
-            history = nil
+
             let geocoder = CLGeocoder()
             var pending = Set(list.indices.filter { atlas.names[list[$0].id]?.scales == nil })
             let lookup = Dictionary(uniqueKeysWithValues:list.indices.map { (list[$0].id,$0) })
             var failures = 0, networkFailures = 0
             while !pending.isEmpty {
                 try await Task.sleep(nanoseconds:1_600_000_000)
-                let cards = visible
+                let cards = isCity ? spots : visible
                 let shown = cards.compactMap { lookup[$0.id] }
                 let page = cards.dropFirst(shelfPage*3).prefix(3).compactMap { lookup[$0.id] }
                 guard let i = AtlasNameCache.next(pending:pending,preferred:page,visible:shown) else { break }
@@ -288,16 +329,31 @@ struct CityHome: View {
     let showTrip: (String) -> Void
     let album: () -> Void
     private let green = Color(red:0.08,green:0.32,blue:0.22)
+    private func submitCity() {
+        guard !atlas.query.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else { return }
+        editing = false
+        searching = false
+        atlas.search()
+    }
     @FocusState private var editing: Bool
     var body: some View {
         VStack(alignment:.leading,spacing:8) {
             HStack {
-                Text(atlas.title).font(.title2.bold()).lineLimit(1).minimumScaleFactor(0.65)
-                Spacer()
-                TextField("搜尋城市",text:$atlas.query)
-                    .focused($editing).submitLabel(.search).onSubmit { atlas.search() }
-                    .textFieldStyle(.roundedBorder).frame(maxWidth:165)
-                Button { editing = false; atlas.search() } label: { Image(systemName:"magnifyingglass") }
+                if searching {
+                    TextField("搜尋城市",text:$atlas.query)
+                        .focused($editing).submitLabel(.search)
+                        .onSubmit { submitCity() }
+                        .textFieldStyle(.roundedBorder)
+                        .onAppear { editing = true }
+                    Button("取消") { atlas.query = ""; searching = false }
+                } else {
+                    if isCity { Image(systemName:"mappin.and.ellipse") }
+                    Text(atlas.title).font(.title2.bold()).lineLimit(1).minimumScaleFactor(0.65)
+                    Spacer()
+                }
+                Button {
+                    if searching { submitCity() } else { searching = true }
+                } label: { Image(systemName:"magnifyingglass").frame(width:44,height:44) }
                     .accessibilityLabel("搜尋城市")
             }.padding(.horizontal)
             ScrollViewReader { reader in
@@ -306,7 +362,7 @@ struct CityHome: View {
                     Button("世界") { showWorld() }
                     ForEach(atlas.levels) { level in
                         Image(systemName:"chevron.right").font(.caption2)
-                        Button(level.name) { focusedID = nil; atlas.zoom(level.name,meters:level.meters) }
+                        Button(level.name) { atlas.zoom(level.name,meters:level.meters) }
                             .fontWeight(atlas.title == level.name ? .bold : .regular).id(level.id)
                     }
                 }.padding(.horizontal)
@@ -321,7 +377,7 @@ struct CityHome: View {
                     UserAnnotation()
                     ForEach(pins(proxy.size)) { pin in
                         let item = pin.entries[0]
-                        Annotation("",coordinate:item.first.location.coordinate) {
+                        Annotation("",coordinate:item.pin.location.coordinate) {
                             if pin.entries.count == 1 {
                                 Button { choose(item) } label: {
                                     HStack(spacing:2) {
@@ -332,39 +388,32 @@ struct CityHome: View {
                             } else {
                                 Menu {
                                     ForEach(pin.entries) { entry in
-                                        Button("\(entry.title) · \(entry.visits.count) 趟旅程") { choose(entry) }
+                                        Button("\(entry.title) · \(entry.subtitle)") { choose(entry) }
                                     }
                                 } label: {
                                     Label(String(pin.entries.count),systemImage:"square.stack.3d.up.fill")
                                         .font(.caption.bold()).foregroundStyle(.white).padding(8).background(green,in:Capsule())
-                                }.accessibilityLabel("\(pin.entries.count) 個地點")
+                                }.accessibilityLabel(String(pin.entries.count) + (isCity ? " 趟旅程" : " 個地點"))
                             }
                         }
                     }
                 }
                 .onMapCameraChange(frequency:.onEnd) { info in
-                    if atlas.camera.positionedByUser { focusedID = nil }
                     atlas.moved(info.region)
                 }
             }
-            .overlay(alignment:.bottom) {
-                if let item = visible.first(where:{ $0.id == focusedID }) {
-                    Button { history = item } label: {
-                        Label("查看 \(item.visits.count) 趟旅程",systemImage:"clock.arrow.circlepath")
-                            .padding(8).background(.regularMaterial,in:Capsule())
-                    }.padding(.bottom,6)
-                }
-            }
-            AtlasShelf(spots:visible,all:spots,choose:choose,page:$shelfPage)
+            AtlasShelf(spots:visible,pendingTrips:pending,isCity:isCity,edit:{ editor = $0 },choose:choose,page:$shelfPage)
                 .id(revision)
                 .onChange(of:atlas.title) { _,_ in shelfPage = 0 }
-            .sheet(item:$history) { item in
-                AtlasHistory(spot:item) { id in history = nil; showTrip(id) }
-            }
+                .sheet(item:$editor) { item in
+                    JourneyEditor(card:item) { style in
+                        if let id = item.tripID { styles[id] = style }
+                    }
+                }
             HStack {
                 Button { showWorld() } label: { Label("世界足跡",systemImage:"globe.asia.australia") }
                 Spacer()
-                Button { focusedID = nil; atlas.locate() } label: { Label("我的位置",systemImage:"location.fill") }
+                Button { atlas.locate() } label: { Label("我的位置",systemImage:"location.fill") }
                 Spacer()
                 Button(action:album) { Label("我的相簿",systemImage:"photo") }
             }.font(.caption.bold()).lineLimit(1).minimumScaleFactor(0.75).padding(.horizontal).padding(.bottom,8)

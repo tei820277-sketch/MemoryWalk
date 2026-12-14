@@ -204,6 +204,17 @@ struct MemoryWalkApp: App {
                         Button("全圖") { follow = false; camera = .automatic }
                     }.font(.caption).padding(.horizontal)
                     if let trip {
+                        if trip.end != nil {
+                            let name = JourneyStyle.read(trip.id).name
+                            let photos = markers.filter { $0.kind == .photo && !unavailableMedia.contains($0.assetID) }.count
+                            let clips = markers.filter { $0.kind == .video && !unavailableMedia.contains($0.assetID) }.count
+                            HStack {
+                                Text(name.isEmpty ? Date(timeIntervalSince1970:trip.start).formatted() : name).lineLimit(1)
+                                Spacer()
+                                Label(String(photos),systemImage:"photo")
+                                Label(String(clips),systemImage:"video")
+                            }.font(.caption).padding(.horizontal)
+                        }
                         TimelineView(.periodic(from:.now,by:1)) { context in
                             let elapsed = Int(max(0,(trip.end ?? context.date.timeIntervalSince1970)-trip.start))
                             Text(String(format:"%.2f km · %02d:%02d",trip.distance/1000,elapsed/60,elapsed%60)).font(.headline)
@@ -285,7 +296,8 @@ struct MemoryWalkApp: App {
                             Button {
                                 selected = row.id; camera = .automatic; page = 0
                             } label: {
-                                Text(Date(timeIntervalSince1970:row.start).formatted()+" · "+String(format:"%.2f km",row.distance/1000)+" · \(Int(max(0,(row.end ?? Date().timeIntervalSince1970)-row.start))) 秒 · \(row.points.count) 點")
+                                let name = JourneyStyle.read(row.id).name
+                                Text((name.isEmpty ? "" : name+" · ")+Date(timeIntervalSince1970:row.start).formatted()+" · "+String(format:"%.2f km",row.distance/1000)+" · \(Int(max(0,(row.end ?? Date().timeIntervalSince1970)-row.start))) 秒 · \(row.points.count) 點")
                             }.disabled(recorder.activeID != nil)
                             Spacer()
                             Button(role:.destructive) { pendingDelete = row.id } label: { Image(systemName:"trash") }.disabled(row.end == nil || busy)

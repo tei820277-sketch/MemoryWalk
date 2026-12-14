@@ -34,3 +34,28 @@ let cities = AtlasSpot.regions(mixed,prefix:["台灣"])
 precondition(cities.count == 1 && cities[0].visits.count == 1)
 precondition(cities[0].scales.last == 30000)
 print("PASS pages 0-7, grouping, visits, fallback, geography")
+
+let mu = (0..<6).map { v("mu",Double(10+$0),25+Double($0)/1000,"pic"+String($0)) }
+let recorded = mu + [v("later",50,25,"another")]
+let byTrip = Dictionary(grouping:recorded,by:{ $0.trip })
+let startTimes = ["mu":9.0,"later":49.0]
+let cityA = AtlasSpot.group(Array(recorded.prefix(5)) + [recorded[6]])
+let cityB = AtlasSpot.group([recorded[5]])
+let aCards = AtlasSpot.journeys(cityA,full:byTrip,starts:startTimes)
+let bCards = AtlasSpot.journeys(cityB,full:byTrip,starts:startTimes)
+precondition(aCards.map { $0.first.trip } == ["later","mu"])
+precondition(bCards.count == 1 && bCards[0].id == aCards[1].id)
+precondition(aCards[1].items.count == 6 && bCards[0].items.count == 6)
+precondition(bCards[0].pin.lat == recorded[5].lat)
+precondition(AtlasSpot.journeys(cityA + cityB,full:byTrip,starts:startTimes).count == 2)
+var card = bCards[0]
+card.preferredCover = "pic3"
+precondition(card.cover == "pic3")
+card.items.removeAll { $0.asset == "pic3" }
+precondition(card.cover != "pic3" && card.cover != nil)
+card.preferredCover = "another"
+precondition(card.cover != "another")
+let samePlace = AtlasSpot.group([v("mu",10,25,nil),v("later",50,25,nil)])
+precondition(AtlasSpot.journeys(samePlace,full:[:],starts:startTimes).count == 2)
+precondition(AtlasSpot.journeys([],full:[:],starts:[:]).isEmpty)
+print("PASS six stops, cross-city identity, separate visits, pin scope, cover fallback")
