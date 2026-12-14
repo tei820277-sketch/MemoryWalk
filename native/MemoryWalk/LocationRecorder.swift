@@ -35,24 +35,42 @@ struct RecordedTrip: Codable, Identifiable {
             $0.t.isFinite && (0...100).contains($0.accuracy) &&
             CLLocationCoordinate2DIsValid(.init(latitude:$0.lat,longitude:$0.lon))
         }
-        guard !fixes.isEmpty else { return points.isEmpty ? markers : [] }
+        guard fixes.count >= 2 else { return [] }
+        // Ground travel envelope, plus both reported uncertainties and 30 m jitter.
         func near(_ a: RecordedFix, _ b: RecordedFix) -> Bool {
-            // Conservative outlier gate: tolerate local noise and high-speed travel.
-            let limit = max(5000, abs(a.t-b.t)*350 + 200)
+            let limit = abs(a.t-b.t)*120 + a.accuracy + b.accuracy + 30
             return CLLocation(latitude:a.lat,longitude:a.lon).distance(from:
                 CLLocation(latitude:b.lat,longitude:b.lon)) <= limit
         }
-        // Require support from a neighbouring fix, including across gaps.
-        // A pair of contradictory fixes supplies no reliable location.
-        let valid = fixes.indices.compactMap { i -> RecordedFix? in
-            if fixes.count == 1 { return fixes[i] }
-            let f = fixes[i]
-            if i > 0 && near(f,fixes[i-1]) { return f }
-            if i+1 < fixes.count && near(f,fixes[i+1]) { return f }
-            if i > 1 && near(f,fixes[i-2]) { return f }
-            if i+2 < fixes.count && near(f,fixes[i+2]) { return f }
-            return nil
+        // The store supplies chronological fixes. Track a coherent majority chain,
+        // trying the best prefix and up to eight recent alternatives per fix.
+        var length = Array(repeating:1,count:fixes.count)
+        var parent = Array(repeating:-1,count:fixes.count)
+        var best = 0
+        for i in 1..<fixes.count {
+            func extend(_ j:Int) {
+                guard length[j]+1 > length[i], fixes[j].t < fixes[i].t,
+                      near(fixes[j],fixes[i]) else { return }
+                parent[i] = j
+                length[i] = length[j]+1
+            }
+            extend(best)
+            if length[i] <= length[best] {
+                for j in stride(from:i-1,through:max(0,i-8),by:-1) where j != best {
+                    extend(j)
+                    if length[i] > length[best] { break }
+                }
+            }
+            if length[i] > length[best] { best = i }
         }
+        guard length[best] > fixes.count/2 else { return [] }
+        var valid = [RecordedFix]()
+        var cursor = best
+        while cursor >= 0 {
+            valid.append(fixes[cursor])
+            cursor = parent[cursor]
+        }
+        valid.reverse()
         guard let first = valid.first else { return [] }
         var indexed = self
         indexed.points = valid
@@ -66,9 +84,13 @@ struct RecordedTrip: Codable, Identifiable {
                 if valid[mid].t < marker.date { lo = mid+1 } else { hi = mid }
             }
             let m = RecordedFix(t:marker.date,lat:marker.lat,lon:marker.lon,accuracy:0,gap:false)
-            if (lo > 0 && near(m,valid[lo-1])) || (lo < valid.count && near(m,valid[lo])) {
-                result.append(marker)
-            }
+            guard marker.date.isFinite, CLLocationCoordinate2DIsValid(.init(latitude:m.lat,longitude:m.lon)) else { continue }
+            let before = lo > 0 ? valid[lo-1] : nil
+            let after = lo < valid.count ? valid[lo] : nil
+            let closest = [before,after].compactMap { $0 }.min { abs($0.t-m.t) < abs($1.t-m.t) }
+            guard let anchor = closest, abs(anchor.t-m.t) <= 15, near(m,anchor),
+                  before.map({ near(m,$0) }) ?? true, after.map({ near(m,$0) }) ?? true else { continue }
+            result.append(marker)
         }
         return result
     }

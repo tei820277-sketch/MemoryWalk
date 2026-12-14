@@ -40,7 +40,7 @@ jobs:
           cp native/tests/R46Backup.swift "$tmp/main.swift"
           xcrun --sdk macosx swiftc -swift-version 5 "$tmp/Store.swift" native/MemoryWalk/AtlasSpot.swift native/MemoryWalk/WalkArchive.swift native/MemoryWalk/WalkSafety.swift "$tmp/main.swift" -o "$tmp/check"
           "$tmp/check" "$tmp"
-      - name: R4.3 evidence and marker grouping
+      - name: R4.3 continuity, cover isolation and marker grouping
         run: |
           set -euo pipefail
           tmp=$(mktemp -d)

@@ -255,7 +255,12 @@ struct CityHome: View {
                 return (hints,meters)
             }.value
             guard !Task.isCancelled else { return }
-            var list = await AtlasLoader.prepare(visits)
+            let places = await AtlasLoader.prepare(visits)
+            guard !Task.isCancelled else { return }
+            let cardIndex = await Task.detached {
+                AtlasSpot.cardItems(places,media:media) { AtlasLoader.accessible($0) }
+            }.value
+            var list = places
             guard !Task.isCancelled else { return }
             let root = FileManager.default.urls(for:.cachesDirectory,in:.userDomainMask)[0]
             let legacy = AtlasNameCache(root:root.appendingPathComponent("AtlasNames-v1"))
@@ -286,8 +291,8 @@ struct CityHome: View {
             }
             starts = Dictionary(uniqueKeysWithValues:journeys.map { ($0.id,$0.start) })
             distances = lengths
-            complete = Dictionary(grouping:list.flatMap { $0.items },by:{ $0.trip })
-            styles = Dictionary(uniqueKeysWithValues:complete.keys.map { ($0,JourneyStyle.read($0)) })
+            complete = cardIndex
+            styles = Dictionary(uniqueKeysWithValues:starts.keys.map { ($0,JourneyStyle.read($0)) })
             spots = list
 
             let geocoder = CLGeocoder()

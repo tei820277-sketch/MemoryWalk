@@ -28,6 +28,23 @@ struct AtlasSpot: Identifiable {
     }
     var subtitle: String { tripID == nil ? "\(visits.count) 趟旅程" : summary }
 
+    // Only cards receive these extra assets. Never feed them back into geographic grouping.
+    static func cardItems(_ places:[AtlasSpot], media:[AtlasVisit],
+                          accessible:([String]) -> Set<String>) -> [String:[AtlasVisit]] {
+        var cards = Dictionary(grouping:places.flatMap { $0.items },by:{ $0.trip })
+        var seen = cards.mapValues { Set($0.compactMap { $0.asset }) }
+        let extra = media.filter { item in
+            guard let asset = item.asset, cards[item.trip] != nil else { return false }
+            return seen[item.trip,default:[]].insert(asset).inserted
+        }
+        if extra.isEmpty { return cards }
+        let allowed = accessible(extra.compactMap { $0.asset })
+        for item in extra {
+            if let asset = item.asset, allowed.contains(asset) { cards[item.trip]?.append(item) }
+        }
+        return cards
+    }
+
     // Select by geographic membership, then expand back to the complete journey.
     static func journeys(_ matches:[AtlasSpot], full:[String:[AtlasVisit]],
                           starts:[String:Double]) -> [AtlasSpot] {
