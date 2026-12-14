@@ -2,11 +2,27 @@ import Foundation
 import CoreLocation
 import CryptoKit
 
+struct JourneyStyle: Codable {
+    var name = ""
+    var cover: String?
+    static func key(_ id:String) -> String { "MWJourneyStyle.v1." + id }
+    static func read(_ id:String) -> JourneyStyle {
+        guard let data = UserDefaults.standard.data(forKey:key(id)),
+              let value = try? JSONDecoder().decode(Self.self,from:data) else { return Self() }
+        return value
+    }
+    func save(_ id:String) throws {
+        UserDefaults.standard.set(try JSONEncoder().encode(self),forKey:Self.key(id))
+    }
+}
+
 struct WalkArchive: Codable {
     struct Entry: Codable {
         let trip: RecordedTrip
         let markers: [PhotoMarker]
         let excluded: Set<String>
+        // Optional extension: existing v1 backups do not contain this key.
+        var style: JourneyStyle? = nil
     }
     struct Envelope: Codable {
         let payload: Data
@@ -53,6 +69,12 @@ struct WalkArchive: Codable {
                       m.method != "manual_pin" || m.kind == .pin,
                       (m.lat == nil) == (m.lon == nil) else { throw invalid }
                 if let lat = m.lat, let lon = m.lon, !position(lat,lon) { throw invalid }
+            }
+            if let style = entry.style {
+                guard style.name.utf8.count <= 4096, !style.name.utf8.contains(0) else { throw invalid }
+                if let cover = style.cover {
+                    guard assets.contains(cover), !cover.hasPrefix("pin:") else { throw invalid }
+                }
             }
             guard entry.excluded.allSatisfy({ valid($0) && !$0.hasPrefix("pin:") }) else { throw invalid }
         }

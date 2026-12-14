@@ -1,0 +1,65 @@
+name: R4.2 journey audit checks
+on:
+  push:
+    branches: [r4-2-audit-isolated-09806f7]
+    paths: [.github/workflows/r4-2-audit-unsigned.yml]
+permissions:
+  contents: read
+jobs:
+  compile:
+    runs-on: macos-15
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Select iOS 26 SDK
+        run: |
+          set -euo pipefail
+          xcode=$(find /Applications -maxdepth 1 -name 'Xcode_26*.app' | sort | tail -1)
+          test -n "$xcode"
+          echo "DEVELOPER_DIR=$xcode/Contents/Developer" >> "$GITHUB_ENV"
+          DEVELOPER_DIR="$xcode/Contents/Developer" xcrun --sdk iphoneos --show-sdk-version
+      - name: Generate project
+        working-directory: native
+        run: |
+          command -v xcodegen || brew install xcodegen
+          python3 build_identity.py
+          xcodegen generate
+      - name: Compile unsigned iOS application
+        working-directory: native
+        run: |
+          set -o pipefail
+          xcodebuild -project MemoryWalk.xcodeproj -scheme MemoryWalk -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
+      - name: Swift city routing fixtures
+        run: |
+          set -euo pipefail
+          tmp=$(mktemp -d)
+          cp native/tests/R44Atlas.swift "$tmp/main.swift"
+          xcrun --sdk macosx swiftc -swift-version 5 native/MemoryWalk/AtlasLevel.swift "$tmp/main.swift" -o "$tmp/check"
+          "$tmp/check"
+      - name: Swift journey identity and place grouping fixtures
+        run: |
+          set -euo pipefail
+          tmp=$(mktemp -d)
+          cp native/tests/R45Atlas.swift "$tmp/main.swift"
+          xcrun --sdk macosx swiftc -swift-version 5 native/MemoryWalk/AtlasSpot.swift "$tmp/main.swift" -o "$tmp/check"
+          "$tmp/check"
+      - name: Route sampling and backup compatibility
+        run: |
+          set -euo pipefail
+          tmp=$(mktemp -d)
+          sed -e '/^@MainActor final class LocationRecorder/,$d' -e 's|let dir = try FileManager.default.url.*|let dir = URL(fileURLWithPath:CommandLine.arguments[1])|' native/MemoryWalk/LocationRecorder.swift > "$tmp/Store.swift"
+          grep -q 'CommandLine.arguments' "$tmp/Store.swift"
+          cp native/tests/R46Backup.swift "$tmp/main.swift"
+          xcrun --sdk macosx swiftc -swift-version 5 "$tmp/Store.swift" native/MemoryWalk/AtlasSpot.swift native/MemoryWalk/WalkArchive.swift native/MemoryWalk/WalkSafety.swift "$tmp/main.swift" -o "$tmp/check"
+          "$tmp/check" "$tmp"
+      - name: Recording, restored media and atlas cache
+        run: |
+          set -euo pipefail
+          tmp=$(mktemp -d)
+          sed -e '/^@MainActor final class LocationRecorder/,$d' -e 's|let dir = try FileManager.default.url.*|let dir = URL(fileURLWithPath:CommandLine.arguments[1])|' native/MemoryWalk/LocationRecorder.swift > "$tmp/Store.swift"
+          grep -q 'CommandLine.arguments' "$tmp/Store.swift"
+          cp native/tests/R47Safety.swift "$tmp/main.swift"
+          xcrun --sdk macosx swiftc -swift-version 5 "$tmp/Store.swift" native/MemoryWalk/AtlasSpot.swift native/MemoryWalk/WalkArchive.swift native/MemoryWalk/WalkSafety.swift "$tmp/main.swift" -o "$tmp/check"
+          "$tmp/check" "$tmp"

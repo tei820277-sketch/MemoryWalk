@@ -28,6 +28,24 @@ struct RecordedTrip: Codable, Identifiable {
     let start: Double
     let end: Double?
     var points: [RecordedFix]
+    // Membership hints only. Use real recorded fixes, never interpolate through a gap.
+    func atlasSamples() -> [AtlasVisit] {
+        guard end != nil, let first = points.first, let last = points.last else { return [] }
+        var selected = [RecordedFix]()
+        var anchor = CLLocation(latitude:first.lat,longitude:first.lon)
+        for fix in points.dropFirst().dropLast() where fix.accuracy >= 0 && fix.accuracy <= 100 {
+            let point = CLLocation(latitude:fix.lat,longitude:fix.lon)
+            guard point.distance(from:anchor) >= 1000 else { continue }
+            selected.append(fix)
+            anchor = point
+        }
+        if selected.count > 12 {
+            let stride = Double(selected.count-1)/11.0
+            selected = (0..<12).map { selected[Int((Double($0)*stride).rounded())] }
+        }
+        if last.lat != first.lat || last.lon != first.lon { selected.append(last) }
+        return selected.map { AtlasVisit(trip:id,date:$0.t,lat:$0.lat,lon:$0.lon,asset:nil,startOnly:true) }
+    }
     var distance: Double {
         zip(points, points.dropFirst()).reduce(0) { sum, pair in
             let (a,b) = pair
@@ -187,6 +205,7 @@ final class TripStore {
             }
             }
             try execute("COMMIT")
+            for id in ids { UserDefaults.standard.removeObject(forKey:JourneyStyle.key(id)) }
         } catch { try? execute("ROLLBACK"); throw error }
     }
     func setMarkerLocation(_ id: String, trip: String, coordinate: CLLocationCoordinate2D) throws {
@@ -297,7 +316,13 @@ final class TripStore {
     func snapshot() throws -> WalkArchive {
         guard try active() == nil else { throw WalkArchive.Failure.active }
         let entries = try trips().map { trip in
-            WalkArchive.Entry(trip:trip,markers:try photos(trip.id),excluded:try exclusions(trip.id))
+            let rows = try photos(trip.id)
+            var style = JourneyStyle.read(trip.id)
+            if let asset = style.cover, !rows.contains(where:{ $0.assetID == asset && $0.kind != .pin }) {
+                style.cover = nil
+            }
+            return WalkArchive.Entry(trip:trip,markers:rows,excluded:try exclusions(trip.id),
+                                     style:style.name.isEmpty && style.cover == nil ? nil : style)
         }
         return WalkArchive(version:1,entries:entries)
     }
@@ -308,6 +333,7 @@ final class TripStore {
         do {
             guard try active() == nil else { throw WalkArchive.Failure.active }
             var count = 0
+            var preferences = [(String,Data?)]()
             for entry in archive.entries {
                 let t = entry.trip
                 var exists = false
@@ -338,9 +364,13 @@ final class TripStore {
                         bind(s,1,t.id); bind(s,2,id); try done(s)
                     }
                 }
+                let encoded = try entry.style.map { try JSONEncoder().encode($0) }
+                preferences.append((JourneyStyle.key(t.id),encoded))
                 count += 1
             }
             try execute("COMMIT")
+            // A rejected or skipped entry must never change an existing title/cover.
+            for (key,data) in preferences { UserDefaults.standard.set(data,forKey:key) }
             return count
         } catch { try? execute("ROLLBACK"); throw error }
     }
@@ -348,12 +378,17 @@ final class TripStore {
     func relink(_ marker: PhotoMarker, to asset: String) throws {
         guard marker.kind != .pin, !asset.isEmpty, !asset.hasPrefix("pin:"),
               !asset.utf8.contains(0), try !exclusions(marker.trip).contains(asset) else { throw WalkArchive.Failure.conflict }
+        var style = JourneyStyle.read(marker.trip)
+        let updateCover = style.cover == marker.assetID
+        if updateCover { style.cover = asset }
+        let data = updateCover ? try JSONEncoder().encode(style) : nil
         try statement("UPDATE photo_markers SET asset=? WHERE id=? AND trip=? AND asset=? AND kind=? AND kind!='PIN'") { s in
             bind(s,1,asset); bind(s,2,marker.id); bind(s,3,marker.trip)
             bind(s,4,marker.assetID); bind(s,5,marker.kind.rawValue)
             try done(s)
             guard sqlite3_changes(db) == 1 else { throw WalkArchive.Failure.conflict }
         }
+        if let data { UserDefaults.standard.set(data,forKey:JourneyStyle.key(marker.trip)) }
     }
 
     func append(_ id: String, _ fix: CLLocation, gap: Bool) throws {

@@ -56,3 +56,36 @@ precondition(Set(after.map { $0.id }) == ["live","a"])
 let grouped = AtlasSpot.group(try db.atlasVisits())
 precondition(grouped.count==1 && grouped[0].visits.count==1 && grouped[0].items.count==3)
 print("PASS integrity, version, active lock, GPS, exclusions, pin, relink, duplicate, conflict rollback and atlas")
+
+let legacy = try WalkArchive.decode(WalkArchive(version:1,entries:[entry("old",[])]).encoded())
+precondition(legacy.entries[0].style == nil)
+let style = JourneyStyle(name:"木柵河濱",cover:"new")
+try style.save("a")
+let fullBackup = try WalkArchive.decode(db.snapshot().encoded())
+try db.deleteTrip("a")
+precondition(JourneyStyle.read("a").name.isEmpty)
+let restored = try db.restore(fullBackup)
+precondition(restored == 1 && JourneyStyle.read("a").name == style.name && JourneyStyle.read("a").cover == "new")
+let restoredMarker = try db.photos("a").first { $0.id == "f" }!
+try db.relink(restoredMarker,to:"replacement")
+precondition(JourneyStyle.read("a").cover == "replacement")
+try JourneyStyle(name:"本機",cover:nil).save("a")
+let duplicate = try db.restore(fullBackup)
+precondition(duplicate == 0 && JourneyStyle.read("a").name == "本機")
+var mismatch = entry("other",[])
+mismatch.style = style
+rejects { try WalkArchive(version:1,entries:[mismatch]).validate() }
+var staged = entry("rollback",[])
+staged.style = JourneyStyle(name:"不應寫入",cover:nil)
+rejects { try db.restore(WalkArchive(version:1,entries:[staged,collision.entries[1]])) }
+precondition(JourneyStyle.read("rollback").name.isEmpty)
+func sampleFix(_ lat: Double,_ t:Double,_ accuracy:Double = 8) -> RecordedFix {
+    RecordedFix(t:t,lat:lat,lon:121,accuracy:accuracy,gap:false)
+}
+let roundTrip = RecordedTrip(id:"loop",start:0,end:10,points:[sampleFix(25,1),sampleFix(25.02,2),sampleFix(25.04,3,900),sampleFix(25,4)])
+let routeHints = roundTrip.atlasSamples()
+precondition(routeHints.count == 1 && routeHints[0].lat == 25.02 && routeHints[0].trip == "loop")
+let longRoute = RecordedTrip(id:"long",start:0,end:200,points:(0..<100).map { sampleFix(25 + Double($0)*0.02,Double($0)) })
+precondition(longRoute.atlasSamples().count == 13)
+precondition(longRoute.atlasSamples().last?.lat == longRoute.points.last?.lat)
+print("PASS legacy v1, style round trip, relink, conflict rollback, sample loop and cap")

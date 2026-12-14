@@ -24,7 +24,7 @@ struct WalkBackupPanel: View {
     var body: some View {
         GroupBox("旅程備份與還原") {
             VStack(alignment:.leading,spacing:8) {
-                Text("包含軌跡、地標、影像索引與排除紀錄。原始照片與影片請另行備份。檔案未加密，請存至私人位置。").font(.caption)
+                Text("包含旅程名稱、封面索引、軌跡、地標、影像索引與排除紀錄。原始照片與影片請另行備份。檔案未加密，請存至私人位置。").font(.caption)
                 HStack {
                     Button("匯出備份") {
                         working = true

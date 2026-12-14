@@ -18,9 +18,20 @@ enum AtlasLoader {
     }
 }
 
+struct UnassignedJourney: Identifiable {
+    let id:String
+    let name:String
+    let start:Double
+    var title:String {
+        let date = Date(timeIntervalSince1970:start).formatted()
+        return name.isEmpty ? date : name + " · " + date
+    }
+}
+
 struct AtlasShelf: View {
     let spots: [AtlasSpot]
-    let pendingTrips: [AtlasSpot]
+    let pendingTrips: [UnassignedJourney]
+    let openTrip: (String) -> Void
     let isCity: Bool
     let edit: (AtlasSpot) -> Void
     let choose: (AtlasSpot) -> Void
@@ -29,7 +40,7 @@ struct AtlasShelf: View {
     @State private var search = ""
     @State private var pendingOnly = false
     private var results: [AtlasSpot] {
-        (pendingOnly ? pendingTrips : spots).filter { spot in
+        spots.filter { spot in
             (search.isEmpty || ([spot.title]+spot.address+spot.path).joined(separator:" ").localizedCaseInsensitiveContains(search))
         }
     }
@@ -82,21 +93,29 @@ struct AtlasShelf: View {
         }.padding(.horizontal)
         .sheet(isPresented:$browse) {
             NavigationStack {
-                List(results) { spot in
-                    Button {
-                        browse = false
-                        choose(spot)
-                    } label: {
-                        HStack {
-                            AtlasCover(spot:spot)
-                            VStack(alignment:.leading) {
-                                Text(spot.title)
-                                Text((spot.address.isEmpty ? spot.path : spot.address).joined(separator:" · ")).font(.caption)
-                                Text(spot.subtitle).font(.caption)
+                List {
+                    if pendingOnly {
+                        ForEach(pendingTrips.filter { search.isEmpty || $0.title.localizedCaseInsensitiveContains(search) }) { trip in
+                            Button(trip.title) { browse = false; openTrip(trip.id) }
+                        }
+                    } else {
+                        ForEach(results) { spot in
+                            Button {
+                                browse = false
+                                choose(spot)
+                            } label: {
+                                HStack {
+                                    AtlasCover(spot:spot)
+                                    VStack(alignment:.leading) {
+                                        Text(spot.title)
+                                        Text((spot.address.isEmpty ? spot.path : spot.address).joined(separator:" · ")).font(.caption)
+                                        Text(spot.subtitle).font(.caption)
+                                    }
+                                }
                             }
                         }
                     }
-                }.searchable(text:$search,prompt:"搜尋地名或行政區")
+                }.searchable(text:$search,prompt:pendingOnly ? "搜尋旅程名稱或日期" : "搜尋地名或旅程")
                     .navigationTitle(pendingOnly ? "待辨識旅程" : (isCity ? "所有旅程" : "所有地點"))
                     .toolbar { Button("完成") { browse = false } }
             }
@@ -113,20 +132,6 @@ struct AtlasCover: View {
             Image(systemName:spot.first.startOnly ? "flag.fill" : "mappin.and.ellipse")
                 .frame(width:72,height:72).background(.green.opacity(0.1),in:RoundedRectangle(cornerRadius:8))
         }
-    }
-}
-
-struct JourneyStyle: Codable {
-    var name = ""
-    var cover: String?
-    private static func key(_ id:String) -> String { "MWJourneyStyle.v1." + id }
-    static func read(_ id:String) -> JourneyStyle {
-        guard let data = UserDefaults.standard.data(forKey:key(id)),
-              let value = try? JSONDecoder().decode(Self.self,from:data) else { return Self() }
-        return value
-    }
-    func save(_ id:String) throws {
-        UserDefaults.standard.set(try JSONEncoder().encode(self),forKey:Self.key(id))
     }
 }
 
@@ -171,6 +176,7 @@ struct JourneyEditor: View {
                         guard let id = card.tripID else { return }
                         style.name = style.name.trimmingCharacters(in:.whitespacesAndNewlines)
                         do {
+                            guard style.name.utf8.count <= 4096, !style.name.utf8.contains(0) else { self.error = true; return }
                             try style.save(id)
                             saved(style)
                             dismiss()

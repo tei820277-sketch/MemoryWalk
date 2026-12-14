@@ -95,6 +95,18 @@ struct AtlasSpot: Identifiable {
     static func pages(_ spots: [AtlasSpot]) -> [[AtlasSpot]] {
         stride(from:0,to:spots.count,by:3).map { Array(spots[$0..<min($0+3,spots.count)]) }
     }
+    static func unassigned(_ ids:Set<String>, places:[AtlasSpot]) -> Set<String> {
+        var remaining = ids
+        for place in places where !place.path.isEmpty && place.scales.last == 30000 {
+            for visit in place.items { remaining.remove(visit.trip) }
+        }
+        return remaining
+    }
+    static func pinText(count:Int, world:Bool, journeys:Bool, cities:Bool) -> String {
+        if journeys { return String(count) + " 趟" }
+        if world { return String(count) + " 國家／地區" }
+        return String(count) + (cities ? " 縣市" : " 地區")
+    }
     static func regions(_ spots: [AtlasSpot], prefix: [String]) -> [AtlasSpot] {
         var list = [AtlasSpot]()
         var lookup = [String:Int]()

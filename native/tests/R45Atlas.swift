@@ -59,3 +59,15 @@ let samePlace = AtlasSpot.group([v("mu",10,25,nil),v("later",50,25,nil)])
 precondition(AtlasSpot.journeys(samePlace,full:[:],starts:startTimes).count == 2)
 precondition(AtlasSpot.journeys([],full:[:],starts:[:]).isEmpty)
 print("PASS six stops, cross-city identity, separate visits, pin scope, cover fallback")
+
+var countryOnly = mixed
+for i in countryOnly.indices {
+    countryOnly[i].path = ["台灣"]
+    countryOnly[i].scales = [2400000]
+}
+precondition(AtlasSpot.unassigned(["walk","noGPS"],places:countryOnly) == ["walk","noGPS"])
+precondition(AtlasSpot.unassigned(["walk","noGPS"],places:countryOnly + mixed) == ["noGPS"])
+precondition(AtlasSpot.pinText(count:2,world:true,journeys:false,cities:false) == "2 國家／地區")
+precondition(AtlasSpot.pinText(count:2,world:false,journeys:false,cities:true) == "2 縣市")
+precondition(AtlasSpot.pinText(count:1,world:false,journeys:true,cities:false) == "1 趟")
+print("PASS incomplete place, missing GPS, recovered city, map units")
