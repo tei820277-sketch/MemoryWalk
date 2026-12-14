@@ -204,21 +204,7 @@ struct MemoryWalkApp: App {
                         Button("全圖") { follow = false; camera = .automatic }
                     }.font(.caption).padding(.horizontal)
                     if let trip {
-                        if trip.end != nil {
-                            let name = JourneyStyle.read(trip.id).name
-                            let photos = markers.filter { $0.kind == .photo && !unavailableMedia.contains($0.assetID) }.count
-                            let clips = markers.filter { $0.kind == .video && !unavailableMedia.contains($0.assetID) }.count
-                            HStack {
-                                Text(name.isEmpty ? Date(timeIntervalSince1970:trip.start).formatted() : name).lineLimit(1)
-                                Spacer()
-                                Label(String(photos),systemImage:"photo")
-                                Label(String(clips),systemImage:"video")
-                            }.font(.caption).padding(.horizontal)
-                        }
-                        TimelineView(.periodic(from:.now,by:1)) { context in
-                            let elapsed = Int(max(0,(trip.end ?? context.date.timeIntervalSince1970)-trip.start))
-                            Text(String(format:"%.2f km · %02d:%02d",trip.distance/1000,elapsed/60,elapsed%60)).font(.headline)
-                        }
+                        JourneyStats(trip:trip,markers:markers,unavailable:unavailableMedia)
                     }
                 } else {
                     ScrollView {
@@ -296,8 +282,7 @@ struct MemoryWalkApp: App {
                             Button {
                                 selected = row.id; camera = .automatic; page = 0
                             } label: {
-                                let name = JourneyStyle.read(row.id).name
-                                Text((name.isEmpty ? "" : name+" · ")+Date(timeIntervalSince1970:row.start).formatted()+" · "+String(format:"%.2f km",row.distance/1000)+" · \(Int(max(0,(row.end ?? Date().timeIntervalSince1970)-row.start))) 秒 · \(row.points.count) 點")
+                                Text(journeyRow(row))
                             }.disabled(recorder.activeID != nil)
                             Spacer()
                             Button(role:.destructive) { pendingDelete = row.id } label: { Image(systemName:"trash") }.disabled(row.end == nil || busy)
@@ -539,5 +524,37 @@ private enum BuildIdentity {
     }
     static var shortLabel: String {
         "V"+value("CFBundleShortVersionString")+" "+value("MWRelease")+"\nBuild "+value("CFBundleVersion")
+    }
+}
+
+private func journeyRow(_ row: RecordedTrip) -> String {
+    let name = JourneyStyle.read(row.id).name
+    let date = Date(timeIntervalSince1970:row.start).formatted()
+    let km = String(format:"%.2f km",row.distance/1000)
+    let seconds = Int(max(0,(row.end ?? Date().timeIntervalSince1970)-row.start))
+    return [name,date,km,"\(seconds) 秒","\(row.points.count) 點"].filter { !$0.isEmpty }.joined(separator:" · ")
+}
+
+private struct JourneyStats: View {
+    let trip: RecordedTrip
+    let markers: [PhotoMarker]
+    let unavailable: Set<String>
+    private func count(_ kind:MarkerKind) -> String {
+        String(markers.filter { $0.kind == kind && !unavailable.contains($0.assetID) }.count)
+    }
+    var body: some View {
+        if trip.end != nil {
+            let name = JourneyStyle.read(trip.id).name
+            HStack {
+                Text(name.isEmpty ? Date(timeIntervalSince1970:trip.start).formatted() : name).lineLimit(1)
+                Spacer()
+                Label(count(.photo),systemImage:"photo")
+                Label(count(.video),systemImage:"video")
+            }.font(.caption).padding(.horizontal)
+        }
+        TimelineView(.periodic(from:.now,by:1)) { context in
+            let elapsed = Int(max(0,(trip.end ?? context.date.timeIntervalSince1970)-trip.start))
+            Text(String(format:"%.2f km · %02d:%02d",trip.distance/1000,elapsed/60,elapsed%60)).font(.headline)
+        }
     }
 }
