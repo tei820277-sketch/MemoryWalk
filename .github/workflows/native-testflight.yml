@@ -1,5 +1,5 @@
 name: Native TestFlight internal upload
-# R4.2: journey identity and backup compatibility, internal TestFlight only
+# R4.3: GPS continuity, media grouping and hang diagnostics, internal TestFlight only
 on:
   push:
     branches: [native-v2-p0-r2]

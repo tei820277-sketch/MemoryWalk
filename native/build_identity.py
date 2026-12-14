@@ -1,4 +1,4 @@
-"""Stamp the R4.2 Info.plist and verify the packaged result."""
+"""Stamp the R4.3 Info.plist and verify the packaged result."""
 import argparse
 from datetime import datetime, timezone
 import os
@@ -28,7 +28,7 @@ def main():
     expected = {
         "CFBundleShortVersionString": source["CFBundleShortVersionString"],
         "CFBundleVersion": build,
-        "MWRelease": "R4.2",
+        "MWRelease": "R4.3",
         "MWGitCommit": commit,
     }
     if args.verify is None:
