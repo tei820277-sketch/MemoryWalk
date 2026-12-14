@@ -242,10 +242,19 @@ struct CityHome: View {
     }
     private func loadPlaces() async {
         do {
-            var visits = try recorder.atlasVisits()
-            for trip in recorder.trips where trip.end != nil {
-                visits.append(contentsOf:trip.atlasSamples())
-            }
+            let media = try recorder.atlasVisits()
+            let journeys = recorder.trips.filter { $0.end != nil }
+            let (visits, lengths) = await Task.detached(priority:.userInitiated) {
+                let byTrip = Dictionary(grouping:media,by:{ $0.trip })
+                var hints = [AtlasVisit]()
+                var meters = [String:Double]()
+                for trip in journeys {
+                    hints.append(contentsOf:trip.atlasEvidence(byTrip[trip.id] ?? []))
+                    meters[trip.id] = trip.distance
+                }
+                return (hints,meters)
+            }.value
+            guard !Task.isCancelled else { return }
             var list = await AtlasLoader.prepare(visits)
             guard !Task.isCancelled else { return }
             let root = FileManager.default.urls(for:.cachesDirectory,in:.userDomainMask)[0]
@@ -275,9 +284,8 @@ struct CityHome: View {
                     }
                 }
             }
-            let journeys = recorder.trips.filter { $0.end != nil }
             starts = Dictionary(uniqueKeysWithValues:journeys.map { ($0.id,$0.start) })
-            distances = Dictionary(uniqueKeysWithValues:journeys.map { ($0.id,$0.distance) })
+            distances = lengths
             complete = Dictionary(grouping:list.flatMap { $0.items },by:{ $0.trip })
             styles = Dictionary(uniqueKeysWithValues:complete.keys.map { ($0,JourneyStyle.read($0)) })
             spots = list

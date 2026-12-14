@@ -28,6 +28,50 @@ struct RecordedTrip: Codable, Identifiable {
     let start: Double
     let end: Double?
     var points: [RecordedFix]
+    // Display index only. Never change recorded data or the route opened by ID.
+    func atlasEvidence(_ markers: [AtlasVisit]) -> [AtlasVisit] {
+        guard end != nil else { return [] }
+        let fixes = points.filter {
+            $0.t.isFinite && (0...100).contains($0.accuracy) &&
+            CLLocationCoordinate2DIsValid(.init(latitude:$0.lat,longitude:$0.lon))
+        }
+        guard !fixes.isEmpty else { return points.isEmpty ? markers : [] }
+        func near(_ a: RecordedFix, _ b: RecordedFix) -> Bool {
+            // Conservative outlier gate: tolerate local noise and high-speed travel.
+            let limit = max(5000, abs(a.t-b.t)*350 + 200)
+            return CLLocation(latitude:a.lat,longitude:a.lon).distance(from:
+                CLLocation(latitude:b.lat,longitude:b.lon)) <= limit
+        }
+        // Require support from a neighbouring fix, including across gaps.
+        // A pair of contradictory fixes supplies no reliable location.
+        let valid = fixes.indices.compactMap { i -> RecordedFix? in
+            if fixes.count == 1 { return fixes[i] }
+            let f = fixes[i]
+            if i > 0 && near(f,fixes[i-1]) { return f }
+            if i+1 < fixes.count && near(f,fixes[i+1]) { return f }
+            if i > 1 && near(f,fixes[i-2]) { return f }
+            if i+2 < fixes.count && near(f,fixes[i+2]) { return f }
+            return nil
+        }
+        guard let first = valid.first else { return [] }
+        var indexed = self
+        indexed.points = valid
+        var result = [AtlasVisit(trip:id,date:start,lat:first.lat,lon:first.lon,asset:nil,startOnly:true)]
+        result.append(contentsOf:indexed.atlasSamples())
+        // Keep remote media on its original journey without using it as travel evidence.
+        for marker in markers {
+            var lo = 0, hi = valid.count
+            while lo < hi {
+                let mid = (lo+hi)/2
+                if valid[mid].t < marker.date { lo = mid+1 } else { hi = mid }
+            }
+            let m = RecordedFix(t:marker.date,lat:marker.lat,lon:marker.lon,accuracy:0,gap:false)
+            if (lo > 0 && near(m,valid[lo-1])) || (lo < valid.count && near(m,valid[lo])) {
+                result.append(marker)
+            }
+        }
+        return result
+    }
     // Membership hints only. Use real recorded fixes, never interpolate through a gap.
     func atlasSamples() -> [AtlasVisit] {
         guard end != nil, let first = points.first, let last = points.last else { return [] }
@@ -483,13 +527,7 @@ final class TripStore {
     }
     func atlasVisits() throws -> [AtlasVisit] {
         guard let store else { throw RecorderError(message:"Storage unavailable") }
-        var list = try store.atlasVisits()
-        for trip in trips where trip.end != nil {
-            if let p = trip.points.first {
-                list.append(AtlasVisit(trip:trip.id,date:trip.start,lat:p.lat,lon:p.lon,asset:nil,startOnly:true))
-            }
-        }
-        return list
+        return try store.atlasVisits()
     }
     func addReviewedMedia(_ marker: PhotoMarker) throws {
         guard let store, marker.kind != .pin, !marker.assetID.hasPrefix("pin:"),

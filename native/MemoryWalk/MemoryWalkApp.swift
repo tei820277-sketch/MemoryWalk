@@ -126,14 +126,7 @@ struct MemoryWalkApp: App {
     private var trip: RecordedTrip? {
         recorder.trips.first { $0.id == (recorder.activeID ?? selected) } ?? recorder.trips.first
     }
-    private func segments(_ points: [RecordedFix]) -> [[CLLocationCoordinate2D]] {
-        var result: [[CLLocationCoordinate2D]] = []
-        for p in points {
-            if result.isEmpty || p.gap { result.append([]) }
-            result[result.count-1].append(CLLocationCoordinate2D(latitude:p.lat,longitude:p.lon))
-        }
-        return result
-    }
+
     var body: some Scene {
         WindowGroup {
             VStack(spacing:8) {
@@ -179,23 +172,8 @@ struct MemoryWalkApp: App {
                             }
                         }.frame(maxWidth:.infinity,maxHeight:.infinity).background(Color(uiColor:.secondarySystemBackground))
                     } else {
-                    Map(position:$camera) {
-                        if let trip {
-                            ForEach(Array(segments(trip.points).enumerated()),id:\.offset) { item in
-                                if item.element.count > 1 { MapPolyline(coordinates:item.element).stroke(.blue,lineWidth:5) }
-                            }
-                            if let p = trip.points.last {
-                                Marker("最後定位",coordinate:CLLocationCoordinate2D(latitude:p.lat,longitude:p.lon))
-                            }
-                        }
-                        ForEach(mapMarkers) { marker in
-                            if let lat = marker.lat, let lon = marker.lon {
-                                Annotation(marker.assetID.hasPrefix("pin:") ? "地點標註" : (marker.kind == .video ? "影片" : "照片"),coordinate:CLLocationCoordinate2D(latitude:lat,longitude:lon)) {
-                                    Button { viewPhoto(marker) } label: { Image(systemName:marker.assetID.hasPrefix("pin:") ? "mappin" : (marker.kind == .video ? "play.circle.fill" : "camera.fill")).padding(8).background(.yellow,in:Circle()) }
-                                }
-                            }
-                        }
-                    }.frame(maxWidth:.infinity,maxHeight:.infinity)
+                    RouteMap(camera:$camera,trip:trip,markers:mapMarkers,open:viewPhoto)
+                        .frame(maxWidth:.infinity,maxHeight:.infinity)
                     }
 
                     HStack {
@@ -297,6 +275,7 @@ struct MemoryWalkApp: App {
                                 Text("定位權限："+recorder.permission)
                                 GroupBox("關於拾光足跡") {
                                     VStack(alignment:.leading,spacing:6) {
+                                        HangSummaryLabel()
                                         Text("產品版本："+BuildIdentity.value("CFBundleShortVersionString"))
                                         Text("開發版本："+BuildIdentity.value("MWRelease"))
                                         Text("Build："+BuildIdentity.value("CFBundleVersion"))
@@ -305,16 +284,15 @@ struct MemoryWalkApp: App {
                                     }.font(.caption).frame(maxWidth:.infinity,alignment:.leading)
                                 }
                     if let trip {
-                        TimelineView(.periodic(from:.now,by:1)) { context in
-                            let elapsed = max(0,(trip.end ?? context.date.timeIntervalSince1970)-trip.start)
-                            Text(String(format:"%.2f km · %.0f 秒 · %d 點",trip.distance/1000,elapsed,trip.points.count)).font(.headline)
-                        }
+                        TripClock(trip:trip,diagnostic:true)
                         Text("定位中斷標記：\(trip.points.filter { $0.gap }.count)")
                         if let p = trip.points.last {
                             Text("最後定位："+Date(timeIntervalSince1970:p.t).formatted(date:.omitted,time:.standard))
                             Text(String(format:"水平精度：%.1f m",p.accuracy)).foregroundStyle(p.accuracy > 50 ? Color.orange : Color.primary)
-                            TimelineView(.periodic(from:.now,by:1)) { context in
-                                if trip.end == nil { Text("距最後定位：\(Int(max(0,context.date.timeIntervalSince1970-p.t))) 秒") }
+                            if trip.end == nil {
+                                TimelineView(.periodic(from:.now,by:1)) { context in
+                                    Text("距最後定位：\(Int(max(0,context.date.timeIntervalSince1970-p.t))) 秒")
+                                }
                             }
                         } else { Text("尚無已儲存 GPS 點") }
                     }
@@ -381,6 +359,7 @@ struct MemoryWalkApp: App {
                     }
                 }.padding(8).frame(maxWidth:.infinity).background(.regularMaterial)
             }
+            .onAppear { _ = HangSummary.shared }
             .task(id:trip?.id) { reloadMarkers(); await syncLibrary() }
             .task(id:libraryObserver.generation) {
                 if libraryObserver.generation > 0 { await syncLibrary() }
@@ -552,9 +531,29 @@ private struct JourneyStats: View {
                 Label(count(.video),systemImage:"video")
             }.font(.caption).padding(.horizontal)
         }
-        TimelineView(.periodic(from:.now,by:1)) { context in
-            let elapsed = Int(max(0,(trip.end ?? context.date.timeIntervalSince1970)-trip.start))
-            Text(String(format:"%.2f km · %02d:%02d",trip.distance/1000,elapsed/60,elapsed%60)).font(.headline)
+        TripClock(trip:trip,diagnostic:false)
+    }
+}
+
+private struct TripClock: View {
+    let trip: RecordedTrip
+    let diagnostic: Bool
+    var body: some View {
+        let km = trip.distance/1000
+        if let end = trip.end {
+            label(end, km)
+        } else {
+            TimelineView(.periodic(from:.now,by:1)) { context in
+                label(context.date.timeIntervalSince1970, km)
+            }
         }
+    }
+    private func label(_ time:Double,_ km:Double) -> some View {
+        let elapsed = max(0,time-trip.start)
+        let seconds = Int(elapsed)
+        let value = diagnostic
+            ? String(format:"%.2f km · %.0f 秒 · %d 點",km,elapsed,trip.points.count)
+            : String(format:"%.2f km · %02d:%02d",km,seconds/60,seconds%60)
+        return Text(value).font(.headline)
     }
 }
