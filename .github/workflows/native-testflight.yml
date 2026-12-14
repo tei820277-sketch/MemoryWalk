@@ -1,5 +1,5 @@
 name: Native TestFlight internal upload
-# R4.1: atlas navigation and place grouping, internal TestFlight only
+# R4.2: journey identity and backup compatibility, internal TestFlight only
 on:
   push:
     branches: [native-v2-p0-r2]
