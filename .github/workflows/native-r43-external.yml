@@ -1,0 +1,103 @@
+name: MemoryWalk R4.3 external TestFlight upload
+# Upload only. External group assignment and invitations stay in App Store Connect.
+on:
+  push:
+    branches: [native-v2-p0-r2]
+    paths: ['.github/workflows/native-r43-external.yml']
+permissions:
+  contents: read
+jobs:
+  sign:
+    environment: memorywalk-signing
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Check approved R4.3 parent and scope
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = 081ea94a88d8a7e5ed404872c6ca34639bd6254c
+          test "$(git diff --name-only HEAD^ HEAD)" = '.github/workflows/native-r43-external.yml'
+      - name: Select iOS 26 SDK
+        run: |
+          set -euo pipefail
+          xcode=$(find /Applications -maxdepth 1 -name 'Xcode_26*.app' | sort | tail -1)
+          test -n "$xcode"
+          echo "DEVELOPER_DIR=$xcode/Contents/Developer" >> "$GITHUB_ENV"
+          DEVELOPER_DIR="$xcode/Contents/Developer" xcrun --sdk iphoneos --show-sdk-version
+      - name: Generate project
+        working-directory: native
+        run: |
+          command -v xcodegen || brew install xcodegen
+          if [[ "$GITHUB_REF" == refs/heads/native-v2-p0-r2 ]]; then
+            python3 build_identity.py
+          else
+            exit 1
+          fi
+          python3 prepare_app_icon.py
+          python3 check_upload.py --self-test
+          plutil -lint Info.plist
+          xcodegen generate
+      - name: Archive and export signed IPA
+        working-directory: native
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_SIGNING_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_SIGNING_ISSUER_ID }}
+          ASC_PRIVATE_KEY: ${{ secrets.ASC_SIGNING_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          test "$ASC_KEY_ID" = 4CPQY93GHH
+          test -n "$ASC_ISSUER_ID"
+          test -n "$ASC_PRIVATE_KEY"
+          umask 077
+          mkdir -p "$HOME/.appstoreconnect/private_keys"
+          key="$HOME/.appstoreconnect/private_keys/AuthKey_${ASC_KEY_ID}.p8"
+          test ! -e "$key"
+          trap 'rm -f "$key"' EXIT
+          printf '%s' "$ASC_PRIVATE_KEY" > "$key"
+          unset ASC_PRIVATE_KEY
+          auth=(-allowProvisioningUpdates -authenticationKeyPath "$key" -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID")
+          xcodebuild -project MemoryWalk.xcodeproj -scheme MemoryWalk -configuration Release -destination 'generic/platform=iOS' -archivePath "$RUNNER_TEMP/MemoryWalk.xcarchive" DEVELOPMENT_TEAM=AVSD5FH2VX CODE_SIGN_STYLE=Automatic "${auth[@]}" archive
+          python3 - <<'PY'
+          import plistlib
+          with open('ExportOptions.plist','wb') as f:
+              plistlib.dump({'method':'app-store-connect','destination':'export','signingStyle':'automatic','teamID':'AVSD5FH2VX','manageAppVersionAndBuildNumber':False,'testFlightInternalTestingOnly':False},f)
+          PY
+          xcodebuild -exportArchive -archivePath "$RUNNER_TEMP/MemoryWalk.xcarchive" -exportPath "$RUNNER_TEMP/MemoryWalkExport" -exportOptionsPlist ExportOptions.plist "${auth[@]}"
+          test -s "$RUNNER_TEMP/MemoryWalkExport/MemoryWalk.ipa"
+          unzip -q "$RUNNER_TEMP/MemoryWalkExport/MemoryWalk.ipa" -d "$RUNNER_TEMP/MemoryWalkVerify"
+          app="$RUNNER_TEMP/MemoryWalkVerify/Payload/MemoryWalk.app"
+          codesign --verify --deep --strict "$app"
+          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$app/Info.plist")" = com.memorywalk.native
+          codesign -dv --verbose=4 "$app" 2>&1 | grep -Fx 'TeamIdentifier=AVSD5FH2VX'
+          echo 'PASS signed IPA and bundle/team verification'
+          if [[ "$GITHUB_REF" == refs/heads/native-v2-p0-r2 ]]; then
+            python3 build_identity.py --verify "$app/Info.plist"
+          fi
+          python3 - "$app" <<'PY'
+          import plistlib, pathlib, subprocess, sys
+          app=pathlib.Path(sys.argv[1])
+          p=plistlib.loads((app/'Info.plist').read_bytes())
+          for key,size in [('CFBundleIcons',120),('CFBundleIcons~ipad',152)]:
+              icon=p[key]['CFBundlePrimaryIcon']
+              assert icon['CFBundleIconName']=='AppIcon'
+              names=icon['CFBundleIconFiles']
+              candidates=[f for f in app.glob('*.png') if any(f.stem==n or f.stem.startswith(n+'@') or f.stem.startswith(n+'~') for n in names)]
+              matched=False
+              for f in candidates:
+                  output=subprocess.check_output(['/usr/bin/sips','-g','pixelWidth','-g','pixelHeight',str(f)],text=True)
+                  dimensions={line.strip().split(':',1)[0]:line.strip().split(':',1)[1].strip() for line in output.splitlines() if line.strip().startswith(('pixelWidth:','pixelHeight:'))}
+                  print(f'{key}: {f.name} {dimensions}',flush=True)
+                  matched |= dimensions.get('pixelWidth')==str(size) and dimensions.get('pixelHeight')==str(size)
+              assert matched, f'{key}: missing declared {size}x{size} icon'
+          assert len(p['UISupportedInterfaceOrientations~ipad'])==4
+          assert 'location' in p['UIBackgroundModes']
+          print('PASS packaged icon, orientation and background mode')
+          PY
+          status=0
+          xcrun altool --upload-app --type ios --file "$RUNNER_TEMP/MemoryWalkExport/MemoryWalk.ipa" --apiKey "$ASC_KEY_ID" --apiIssuer "$ASC_ISSUER_ID" > "$RUNNER_TEMP/upload.log" 2>&1 || status=$?
+          cat "$RUNNER_TEMP/upload.log"
+          python3 check_upload.py "$status" "$RUNNER_TEMP/upload.log"
