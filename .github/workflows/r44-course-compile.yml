@@ -1,0 +1,44 @@
+name: MemoryWalk R4.4 course-up unsigned compile
+on:
+  push:
+    branches: [verify-r44-course-93fda76]
+    paths: [.github/workflows/r44-course-compile.yml]
+permissions:
+  contents: read
+jobs:
+  compile:
+    runs-on: macos-15
+    timeout-minutes: 12
+    env:
+      SOURCE_SHA: 93fda76ebe1a72d4f6edb9ed375d995a0e3b9ddb
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 93fda76ebe1a72d4f6edb9ed375d995a0e3b9ddb
+          persist-credentials: false
+      - name: Verify source and select Xcode
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          xcode=$(find /Applications -maxdepth 1 -name 'Xcode_26*.app' | sort | tail -1)
+          test -n "$xcode"
+          export DEVELOPER_DIR="$xcode/Contents/Developer"
+          echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+      - name: Generate R4.4 project
+        working-directory: native
+        run: |
+          set -euo pipefail
+          command -v xcodegen || brew install xcodegen
+          GITHUB_SHA="$(git rev-parse HEAD)" python3 build_identity.py
+          xcodegen generate
+      - name: Compile unsigned iOS Release and verify version
+        working-directory: native
+        run: |
+          set -euo pipefail
+          xcodebuild -project MemoryWalk.xcodeproj -scheme MemoryWalk -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
+          info=build/Build/Products/Release-iphoneos/MemoryWalk.app/Info.plist
+          GITHUB_SHA="$(git rev-parse HEAD)" python3 build_identity.py --verify "$info"
+          test "$(plutil -extract MWRelease raw "$info")" = R4.4
+          echo "Verified R4.4 source $SOURCE_SHA"
