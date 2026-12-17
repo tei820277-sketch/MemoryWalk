@@ -26,12 +26,69 @@ struct HangSummaryLabel: View {
     var body: some View { Text(summary).font(.caption) }
 }
 
+// Display-only course inferred from accepted fixes. Never bridge a recording gap.
+struct RouteCourse {
+    private(set) var degrees: Double?
+    private var anchor: RecordedFix?
+    private(set) var lastTime: Double?
+    private(set) var position: RecordedFix?
+
+    mutating func accept(_ fix: RecordedFix) {
+        guard lastTime.map({ fix.t > $0 }) ?? true else { return }
+        if fix.gap || fix.t - (lastTime ?? fix.t) > 15 { anchor = nil }
+        lastTime = fix.t
+        guard (0...25).contains(fix.accuracy) else {
+            anchor = nil
+            return
+        }
+        let prior = position
+        position = fix
+        guard let start = anchor, fix.t - start.t <= 20 else {
+            anchor = fix
+            return
+        }
+        let rad = Double.pi / 180
+        let delta = (fix.lon - start.lon) * rad
+        let east = atan2(sin(delta), cos(delta)) * cos((fix.lat + start.lat) * rad / 2)
+        let north = (fix.lat - start.lat) * rad
+        let meters = hypot(east, north) * 6_371_000
+        let speed = meters / (fix.t - start.t)
+        guard speed <= 90 else { position = prior; anchor = nil; return }
+        guard meters >= max(6, max(start.accuracy, fix.accuracy) * 1.3),
+              speed >= 0.55 else { return }
+        anchor = fix
+        let bearing = atan2(east, north) / rad
+        // Unwrap across north so a 359° to 1° turn takes the short path.
+        let previous = degrees ?? bearing
+        let turn = (bearing - previous) * rad
+        let change = atan2(sin(turn), cos(turn)) / rad
+        if degrees == nil || abs(change) >= 8 { degrees = previous + change }
+    }
+
+    func camera(northUp: Bool) -> MapCameraPosition? {
+        guard let p = position else { return nil }
+        let heading = northUp ? 0 : (degrees ?? 0)
+        let radians = heading * .pi / 180
+        let center = MKMapPoint(CLLocationCoordinate2D(latitude:p.lat,longitude:p.lon))
+        let lead = northUp || degrees == nil ? 0 : 80 * MKMapPointsPerMeterAtLatitude(p.lat)
+        let ahead = MKMapPoint(x:center.x + sin(radians) * lead,
+                               y:center.y - cos(radians) * lead)
+        return .camera(MapCamera(centerCoordinate:ahead.coordinate,distance:700,
+                                 heading:heading,pitch:0))
+    }
+}
+
 struct RouteMap: View {
     @Binding var camera: MapCameraPosition
+    @Binding var follow: Bool
+    @Binding var northUp: Bool
+    let live: Bool
+    let navigation: RouteCourse
     let trip: RecordedTrip?
     let markers: [PhotoMarker]
     let open: (PhotoMarker) -> Void
     @State private var spacing = 0.0
+    @State private var mapHeading = 0.0
     private func segments(_ points: [RecordedFix]) -> [[CLLocationCoordinate2D]] {
         var result: [[CLLocationCoordinate2D]] = []
         for p in points {
@@ -42,12 +99,20 @@ struct RouteMap: View {
     }
     var body: some View {
         GeometryReader { geometry in
-            Map(position:$camera) {
+            Map(position:$camera,interactionModes:[.pan,.zoom]) {
                 if let trip {
                     ForEach(Array(segments(trip.points).enumerated()),id:\.offset) { item in
                         if item.element.count > 1 { MapPolyline(coordinates:item.element).stroke(.blue,lineWidth:5) }
                     }
-                    if let p = trip.points.last {
+                    if live, let p = navigation.position ?? trip.points.last {
+                        Annotation("",coordinate:CLLocationCoordinate2D(latitude:p.lat,longitude:p.lon)) {
+                            Image(systemName: navigation.degrees == nil ? "circle.fill" : "location.north.fill")
+                                .font(.title2.bold()).foregroundStyle(.blue)
+                                .rotationEffect(.degrees((navigation.degrees ?? 0) - mapHeading))
+                                .padding(6).background(.white,in:Circle()).shadow(radius:2)
+                                .accessibilityLabel("最後定位")
+                        }.annotationTitles(.hidden)
+                    } else if let p = trip.points.last {
                         Marker("最後定位",coordinate:CLLocationCoordinate2D(latitude:p.lat,longitude:p.lon))
                     }
                 }
@@ -57,7 +122,41 @@ struct RouteMap: View {
                     }.annotationTitles(.hidden)
                 }
             }
+            .mapControls { }
+            .onChange(of:camera.positionedByUser) { _, manual in
+                if manual && live { follow = false }
+            }
+            .overlay(alignment:.topTrailing) {
+                if live {
+                    Button {
+                        if follow { northUp.toggle() }
+                        follow = true
+                    } label: {
+                        Group {
+                            if follow {
+                                VStack(spacing:0) {
+                                    Text("N").font(.caption.bold())
+                                    Image(systemName:"arrow.up").font(.headline)
+                                }
+                            } else {
+                                Image(systemName:"location.fill")
+                            }
+                        }
+                            .font(.title2).foregroundStyle(.blue)
+                            .rotationEffect(.degrees(follow ? -mapHeading : 0))
+                            .frame(width:44,height:44).background(.regularMaterial,in:Circle())
+                    }
+                    .accessibilityLabel(!follow ? "重新跟隨" : (northUp ? "切換為行進方向朝上" : "切換為北方朝上"))
+                    .padding(10)
+                }
+            }
+            .onMapCameraChange(frequency:.continuous) { context in
+                if live && abs(mapHeading - context.camera.heading) >= 0.5 {
+                    mapHeading = context.camera.heading
+                }
+            }
             .onMapCameraChange(frequency:.onEnd) { context in
+                if mapHeading != context.camera.heading { mapHeading = context.camera.heading }
                 let next = context.rect.width * 54 / max(1,Double(geometry.size.width))
                 if next.isFinite && abs(next-spacing) > spacing*0.02 { spacing = next }
             }

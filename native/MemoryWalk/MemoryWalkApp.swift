@@ -73,13 +73,26 @@ struct MemoryWalkApp: App {
     @State private var showPreview = false
     @State private var busy = false
     @State private var follow = true
+    @State private var northUp = false
+    @State private var course = RouteCourse()
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var pure = false
     @State private var correcting: PhotoMarker?
     @State private var latText = ""
     @State private var lonText = ""
     private func followLatest() {
-        guard follow, recorder.activeID != nil, let p = trip?.points.last else { return }
-        camera = .region(MKCoordinateRegion(center:CLLocationCoordinate2D(latitude:p.lat,longitude:p.lon),latitudinalMeters:500,longitudinalMeters:500))
+        guard let id = recorder.activeID, let trip, trip.id == id,
+              recorder.status == "Recording" else { return }
+        if let last = trip.points.last, last.t > (course.lastTime ?? -.infinity) {
+            var next = course
+            for p in trip.points.suffix(32) where p.t > (course.lastTime ?? -.infinity) {
+                next.accept(p)
+            }
+            course = next
+        }
+        guard follow, !pure, page == 0, phase == .active,
+              let target = course.camera(northUp:northUp) else { return }
+        withAnimation(reduceMotion ? nil : .easeInOut(duration:0.38)) { camera = target }
     }
     private func reloadMarkers() {
         do {
@@ -172,13 +185,16 @@ struct MemoryWalkApp: App {
                             }
                         }.frame(maxWidth:.infinity,maxHeight:.infinity).background(Color(uiColor:.secondarySystemBackground))
                     } else {
-                    RouteMap(camera:$camera,trip:trip,markers:mapMarkers,open:viewPhoto)
+                    RouteMap(camera:$camera,follow:$follow,northUp:$northUp,
+                             live:recorder.activeID != nil,navigation:course,trip:trip,markers:mapMarkers,open:viewPhoto)
                         .frame(maxWidth:.infinity,maxHeight:.infinity)
                     }
 
                     HStack {
                         Toggle("純足跡",isOn:$pure)
-                        Toggle("跟隨",isOn:$follow)
+                        if recorder.activeID != nil && !pure {
+                            Toggle("跟隨",isOn:$follow)
+                        }
                         Button("全圖") { follow = false; camera = .automatic }
                     }.font(.caption).padding(.horizontal)
                     if let trip {
@@ -324,7 +340,17 @@ struct MemoryWalkApp: App {
                             Button("暫停記錄") { recorder.pause() }.buttonStyle(.borderedProminent)
                         } else {
                             Button(recorder.activeID == nil ? "開始記錄" : "繼續記錄") {
-                                recorder.startOrResume(); camera = .automatic; page = 0
+                                let starting = recorder.activeID == nil
+                                recorder.startOrResume()
+                                guard recorder.status == "Recording" else { return }
+                                if starting {
+                                    course = RouteCourse()
+                                    northUp = false
+                                    follow = true
+                                    pure = false
+                                    camera = .automatic
+                                }
+                                page = 0
                             }.buttonStyle(.borderedProminent)
                         }
                         if !showingHome {
@@ -332,6 +358,8 @@ struct MemoryWalkApp: App {
                             guard let id = recorder.activeID else { return }
                             recorder.stop()
                             guard recorder.activeID == nil else { return }
+                            camera = .automatic
+                            course = RouteCourse()
                             selected = id
                             reviewTrip = recorder.trips.first { $0.id == id && $0.end != nil }
                         }.buttonStyle(.bordered).disabled(recorder.activeID == nil)
@@ -372,7 +400,10 @@ struct MemoryWalkApp: App {
                 Button("取消",role:.cancel) {}
             } message: { _ in Text("手機原檔、其他旅程與 GPS 軌跡均保留。") }
             .onChange(of:recorder.lastFix) { _,_ in followLatest() }
-            .onChange(of:follow) { _,_ in followLatest() }
+            .onChange(of:follow) { _, enabled in if enabled { followLatest() } }
+            .onChange(of:northUp) { _,_ in followLatest() }
+            .onChange(of:pure) { _, enabled in if !enabled { followLatest() } }
+            .onChange(of:page) { _, new in if new == 0 { followLatest() } }
             .sheet(item:$reviewTrip,onDismiss:{ reloadMarkers(); Task { await syncLibrary() } }) { saved in
                 TripMediaReview(trip:saved,recorder:recorder)
             }
@@ -425,7 +456,7 @@ struct MemoryWalkApp: App {
                 }
                 Button("取消",role:.cancel) { pendingDelete = nil }
             }
-            .onChange(of:phase) { _,new in if new == .active { if recorder.activeID == nil { recorder.refresh() }; Task { await syncLibrary() } } }
+            .onChange(of:phase) { _,new in if new == .active { if recorder.activeID == nil { recorder.refresh() } else { followLatest() }; Task { await syncLibrary() } } }
             .fileExporter(isPresented:$exporting,document:document,contentType:.json,defaultFilename:"MemoryWalk-native-diagnostics") { result in
                 if case .failure(let error) = result { exportError = error.localizedDescription }
             }
