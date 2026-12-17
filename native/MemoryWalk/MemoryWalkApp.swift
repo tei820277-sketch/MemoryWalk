@@ -69,6 +69,7 @@ struct MemoryWalkApp: App {
         }
     }
     @State private var reviewTrip: RecordedTrip?
+    @State private var noteTrip: RecordedTrip?
     @State private var video: PhotoMarker?
     @State private var showPreview = false
     @State private var busy = false
@@ -195,6 +196,10 @@ struct MemoryWalkApp: App {
                         if recorder.activeID != nil && !pure {
                             Toggle("跟隨",isOn:$follow)
                         }
+                        if let trip {
+                            Button { noteTrip = trip } label: { Label("心得",systemImage:"square.and.pencil") }
+                                .disabled(busy)
+                        }
                         Button("全圖") { follow = false; camera = .automatic }
                     }.font(.caption).padding(.horizontal)
                     if let trip {
@@ -279,6 +284,11 @@ struct MemoryWalkApp: App {
                                 Text(journeyRow(row))
                             }.disabled(recorder.activeID != nil)
                             Spacer()
+                            if !editingTrips {
+                                Button { noteTrip = row } label: {
+                                    Image(systemName:"square.and.pencil").frame(width:40,height:40)
+                                }.accessibilityLabel("旅程心得").disabled(busy)
+                            }
                             Button(role:.destructive) { pendingDelete = row.id } label: { Image(systemName:"trash") }.disabled(row.end == nil || busy)
                         }
                     }
@@ -404,7 +414,10 @@ struct MemoryWalkApp: App {
             .onChange(of:northUp) { _,_ in followLatest() }
             .onChange(of:pure) { _, enabled in if !enabled { followLatest() } }
             .onChange(of:page) { _, new in if new == 0 { followLatest() } }
-            .sheet(item:$reviewTrip,onDismiss:{ reloadMarkers(); Task { await syncLibrary() } }) { saved in
+            .sheet(item:$noteTrip,onDismiss:{ thumbnailRevision += 1 }) { item in
+                TripMediaReview(trip:item,recorder:recorder,includeMedia:false)
+            }
+            .sheet(item:$reviewTrip,onDismiss:{ thumbnailRevision += 1; reloadMarkers(); Task { await syncLibrary() } }) { saved in
                 TripMediaReview(trip:saved,recorder:recorder)
             }
             .sheet(item:$video) { marker in TripVideo(marker:marker) }

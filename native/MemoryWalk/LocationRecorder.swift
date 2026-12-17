@@ -388,7 +388,7 @@ final class TripStore {
                 style.cover = nil
             }
             return WalkArchive.Entry(trip:trip,markers:rows,excluded:try exclusions(trip.id),
-                                     style:style.name.isEmpty && style.cover == nil ? nil : style)
+                                     style:style.name.isEmpty && style.cover == nil && !style.hasNotes ? nil : style)
         }
         return WalkArchive(version:1,entries:entries)
     }

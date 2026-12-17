@@ -2,7 +2,40 @@ import Foundation
 import CoreLocation
 import CryptoKit
 
-struct JourneyStyle: Codable {
+struct JourneyNote: Codable, Identifiable, Equatable {
+    var id = UUID()
+    let created: Double
+    // Reference the recorded fix, without keeping another copy of its coordinates.
+    let fixTime: Double?
+    var text = ""
+
+    static func draft(for trip: RecordedTrip, recording: Bool, now: Double) -> Self {
+        var time: Double?
+        if recording, trip.end == nil, let p = trip.points.last,
+           (0...15).contains(now - p.t), (0...50).contains(p.accuracy) {
+            time = p.t
+        }
+        return Self(created:now,fixTime:time)
+    }
+}
+
+struct JourneyStyle: Codable, Equatable {
+    var notes: [JourneyNote]? = nil
+    var hasNotes: Bool { !(notes ?? []).isEmpty }
+    var validNotes: Bool {
+        guard let notes else { return true }
+        var ids = Set<UUID>()
+        var bytes = 0
+        for n in notes {
+            bytes += n.text.utf8.count
+            guard ids.insert(n.id).inserted, bytes <= 131072,
+                  !n.text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,
+                  !n.text.utf8.contains(0), n.created.isFinite,
+                  (0..<253402300800).contains(n.created) else { return false }
+            if let t = n.fixTime, !(0...15).contains(n.created - t) { return false }
+        }
+        return true
+    }
     var name = ""
     var cover: String?
     static func key(_ id:String) -> String { "MWJourneyStyle.v1." + id }
@@ -72,6 +105,13 @@ struct WalkArchive: Codable {
             }
             if let style = entry.style {
                 guard style.name.utf8.count <= 4096, !style.name.utf8.contains(0) else { throw invalid }
+                guard style.validNotes else { throw invalid }
+                if style.hasNotes {
+                    let times = Set(t.points.map(\.t))
+                    guard (style.notes ?? []).allSatisfy({ note in
+                        note.fixTime.map { times.contains($0) } ?? true
+                    }) else { throw invalid }
+                }
                 if let cover = style.cover {
                     guard assets.contains(cover), !cover.hasPrefix("pin:") else { throw invalid }
                 }
